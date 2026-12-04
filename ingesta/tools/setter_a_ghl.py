@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 """
-Lleva las compras del sheet del setter a GoHighLevel: quien "Cerró" en el sheet
-queda en la etapa "Cerrada" del pipeline SALES - TEAM.
+Lleva el resultado de cada llamada del sheet del setter a GoHighLevel
+(pipeline SALES - TEAM):
+
+    Sheet          GHL                         Solo si en GHL está en
+    Cerró          Cerrada                     cualquier etapa
+    No asistió     No Asiste                   Agendada Closer
+    Seguimiento    Seguimiento (Corto Plazo)   Agendada Closer o No Asiste
+    No cerró       Perdida                     Agendada Closer o No Asiste
+
+Las demás etapas (Seguimiento, Reserva, No Aplica, Falsa) son decisiones del
+equipo y no se pisan. Fuera de una compra, la etapa solo cambia si la llamada
+del sheet es igual o más reciente que el último cambio de etapa en GHL: si
+alguien reagendó después, gana GHL.
 
 Uso:
     python3 tools/setter_a_ghl.py            # solo muestra qué cambiaría
@@ -11,14 +22,17 @@ El sheet es la fuente de verdad de las ventas. Este script nunca adivina:
     - Cruza por nombre (sin tildes ni mayúsculas). Si no hay nombre idéntico,
       acepta un único candidato que contenga todas las palabras del otro, con
       al menos dos en común ("Daniel Zapata" = "Daniel Zapata Gomez").
-    - Si la persona tiene una oportunidad en SALES - TEAM, la mueve a Cerrada.
-    - Si no tiene oportunidad pero hay un único contacto con ese nombre, le
-      crea la oportunidad ya en Cerrada.
+    - Por persona manda su compra; si no compró, su llamada más reciente con
+      resultado anotado.
+    - Si alguien compró y no tiene oportunidad, pero hay un único contacto con
+      ese nombre, se le crea la oportunidad ya en Cerrada. Para los otros
+      resultados no se crea nada.
     - Más de un candidato, o ninguno: no toca nada y lo informa.
     - El monto solo se escribe si GHL lo tiene vacío o en cero.
     - El estado (open) no se cambia: es como el equipo lleva las Cerradas.
 """
 import argparse
+import datetime as dt
 import re
 import sys
 import unicodedata
@@ -27,7 +41,41 @@ import urllib.parse
 import finanzas_excel as fx
 
 PIPELINE = "SALES - TEAM"
-ETAPA = "Cerrada"
+CERRADA = "Cerrada"
+AGENDADA = "Agendada Closer (Por Tener)"
+NO_ASISTE = "No Asiste"
+
+# Resultado del sheet -> (etapa de GHL, etapas desde las que se puede mover; None = cualquiera)
+MAPA = {
+    "Cerró": (CERRADA, None),
+    "No asistió": (NO_ASISTE, {AGENDADA}),
+    "Seguimiento": ("Seguimiento (Corto Plazo)", {AGENDADA, NO_ASISTE}),
+    "No cerró": ("Perdida", {AGENDADA, NO_ASISTE}),
+}
+
+
+def resultado(s):
+    """Resultado normalizado de una fila: "No" en asistió pesa más que una celda vacía."""
+    if s["resultado"] == "Cerró":
+        return "Cerró"
+    if s["asistio"] == "No" or s["resultado"] == "No asistió":
+        return "No asistió"
+    return s["resultado"] if s["resultado"] in MAPA else None
+
+
+def por_persona(setter):
+    """Una fila por persona: la compra si la hubo; si no, la llamada más reciente con resultado."""
+    elegida = {}
+    for s in sorted(setter, key=lambda x: x["fecha"]):
+        r = resultado(s)
+        if not r:
+            continue
+        k = norm(s["prospecto"])
+        previa = elegida.get(k)
+        if previa and resultado(previa) == "Cerró":
+            continue
+        elegida[k] = s
+    return list(elegida.values())
 
 
 def norm(t):
@@ -76,12 +124,16 @@ def main():
     if not fx.descargar_setter() and not fx.SETTER_CSV.exists():
         print("Sin sheet del setter: no se toca GHL.")
         return 1
-    compras = [s for s in fx.leer_setter() if s["resultado"] == "Cerró"]
+    personas = por_persona(fx.leer_setter())
 
     d = ghl("GET", f"/opportunities/pipelines?locationId={fx.ENV['GHL_LOCATION_ID']}")
     pipe = next(p for p in d["pipelines"] if p["name"] == PIPELINE)
-    etapa = next(s for s in pipe["stages"] if s["name"] == ETAPA)
-    nombre_etapa = {s["id"]: s["name"] for s in pipe["stages"]}
+    id_etapa = {st["name"]: st["id"] for st in pipe["stages"]}
+    nombre_etapa = {v: k for k, v in id_etapa.items()}
+    faltan = {e for e, _ in MAPA.values()} - set(id_etapa)
+    if faltan:
+        print(f"Faltan etapas en {PIPELINE}: {sorted(faltan)}. No se toca GHL.")
+        return 1
 
     por_nombre = {}
     for o in fx.ghl_oportunidades("2000-01-01"):
@@ -90,54 +142,73 @@ def main():
         c = o.get("contact") or {}
         por_nombre.setdefault(norm(c.get("name") or o.get("name", "").split(" | ")[0]), []).append(o)
 
-    cambios, sin_resolver, al_dia = [], [], 0
-    for s in compras:
-        monto = s["monto"]
+    cambios, sin_resolver = [], []
+    al_dia = respetadas = sin_oportunidad = 0
+    for s in personas:
+        r = resultado(s)
+        destino, desde = MAPA[r]
+        monto = s["monto"] if r == "Cerró" else None
         claves = candidatos(s["prospecto"], por_nombre)
         opps = [o for k in claves for o in por_nombre[k]]
         if len(claves) > 1 or len({o["contact"]["id"] if o.get("contact") else o["id"] for o in opps}) > 1:
             sin_resolver.append((s, f"varias personas posibles en GHL: {sorted(claves)}"))
             continue
         if opps:
-            cerrada = [o for o in opps if o["pipelineStageId"] == etapa["id"]]
-            o = cerrada[0] if cerrada else (opps[0] if len(opps) == 1 else None)
+            ya = [o for o in opps if o["pipelineStageId"] == id_etapa[destino]]
+            o = ya[0] if ya else (opps[0] if len(opps) == 1 else None)
             if o is None:
                 sin_resolver.append((s, f"{len(opps)} oportunidades abiertas para la misma persona"))
                 continue
+            actual = nombre_etapa.get(o["pipelineStageId"], "?")
+            # Fuera de una compra, la oportunidad tiene que ser la agenda de esta
+            # llamada: creada antes de ella y no más de 45 días antes. Así un
+            # "Juan" del sheet nunca mueve a otro "Juan" de hace meses.
+            creada = dt.date.fromisoformat(o["createdAt"][:10])
+            if r != "Cerró" and not (s["fecha"] - dt.timedelta(days=45) <= creada <= s["fecha"] + dt.timedelta(days=1)):
+                sin_resolver.append((s, f"la oportunidad de GHL es del {creada}, lejos de la llamada"))
+                continue
             cuerpo = {}
-            if o["pipelineStageId"] != etapa["id"]:
-                cuerpo["pipelineStageId"] = etapa["id"]
-            if not o.get("monetaryValue") and monto:
+            if actual != destino:
+                cambio_ghl = (o.get("lastStageChangeAt") or o.get("updatedAt") or o["createdAt"])[:10]
+                if desde is not None and (actual not in desde or str(s["fecha"]) < cambio_ghl):
+                    respetadas += 1
+                    continue
+                cuerpo["pipelineStageId"] = id_etapa[destino]
+            if monto and not o.get("monetaryValue"):
                 cuerpo["monetaryValue"] = monto
             if not cuerpo:
                 al_dia += 1
                 continue
-            antes = nombre_etapa.get(o["pipelineStageId"], "?")
-            cambios.append((s, "PUT", f"/opportunities/{o['id']}", {"pipelineId": pipe["id"], **cuerpo},
-                            f"{antes} → {ETAPA}" if "pipelineStageId" in cuerpo else f"monto vacío → {monto:,.0f}"))
+            texto = f"{actual} → {destino}" if "pipelineStageId" in cuerpo else f"monto vacío → {monto:,.0f}"
+            cambios.append((s, "PUT", f"/opportunities/{o['id']}", {"pipelineId": pipe["id"], **cuerpo}, texto))
             continue
 
+        if r != "Cerró":
+            sin_oportunidad += 1
+            continue
         q = urllib.parse.quote(s["prospecto"].replace(";", "ñ"))
         contactos = ghl("GET", f"/contacts/?locationId={fx.ENV['GHL_LOCATION_ID']}&query={q}&limit=20").get("contacts", [])
         k = norm(s["prospecto"])
         mismos = [c for c in contactos if calza(k, norm(c.get("contactName") or f"{c.get('firstName', '')} {c.get('lastName', '')}"))]
         if len(mismos) != 1:
-            sin_resolver.append((s, "no está en GHL" if not mismos else f"{len(mismos)} contactos con ese nombre"))
+            sin_resolver.append((s, "compró y no está en GHL" if not mismos else f"{len(mismos)} contactos con ese nombre"))
             continue
         c = mismos[0]
         cambios.append((s, "POST", "/opportunities/", {
-            "locationId": fx.ENV["GHL_LOCATION_ID"], "pipelineId": pipe["id"], "pipelineStageId": etapa["id"],
+            "locationId": fx.ENV["GHL_LOCATION_ID"], "pipelineId": pipe["id"], "pipelineStageId": id_etapa[CERRADA],
             "contactId": c["id"], "name": s["prospecto"].replace(";", "ñ"), "status": "open",
             **({"monetaryValue": monto} if monto else {}),
-        }, f"sin oportunidad → nueva en {ETAPA}"))
+        }, f"sin oportunidad → nueva en {CERRADA}"))
 
-    print(f"{len(compras)} compras en el sheet · {al_dia} ya al día en GHL · {len(cambios)} por cambiar · {len(sin_resolver)} sin resolver")
+    print(f"{len(personas)} personas con resultado en el sheet · {al_dia} ya al día · {len(cambios)} por cambiar · "
+          f"{respetadas} con un cambio más reciente en GHL (se respeta) · {sin_oportunidad} sin oportunidad en GHL · "
+          f"{len(sin_resolver)} por revisar")
     for s, metodo, ruta, cuerpo, texto in cambios:
         estado = "plan"
         if a.aplicar:
             ghl(metodo, ruta, cuerpo)
             estado = "hecho"
-        print(f"  [{estado}] {s['fecha']} {s['prospecto']}: {texto}")
+        print(f"  [{estado}] {s['fecha']} {s['prospecto']} ({resultado(s)}): {texto}")
     for s, motivo in sin_resolver:
         print(f"  [revisar] {s['fecha']} {s['prospecto']}: {motivo}")
     if not a.aplicar and cambios:
