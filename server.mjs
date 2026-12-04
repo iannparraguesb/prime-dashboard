@@ -985,7 +985,22 @@ const finDeMes = (iso) => { const d = aFecha(iso); return isoDia(new Date(Date.U
 const sumar = (filas, f) => filas.reduce((s, x) => s + (aNumero(f(x)) ?? 0), 0);
 const dividir = (a, b, escala = 1, decimales = 2) =>
   a === null || b === null || !b ? null : redondear((a / b) * escala, decimales);
-const normalizarNombre = (t) => String(t ?? "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").split(/\s+/).filter(Boolean).join(" ");
+// El sheet a veces trae la ñ rota como ";" ("Acu;a"): se lee como n.
+const normalizarNombre = (t) => String(t ?? "").replace(/;/g, "n").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(Boolean).join(" ");
+
+/** Mismo criterio que tools/setter_a_ghl.py: nombre identico, o uno contiene
+ *  todas las palabras del otro con al menos dos en comun ("Daniel Zapata" =
+ *  "Daniel Zapata Gomez"). Solo se usa si hay un unico candidato. */
+const calzaNombre = (a, b) => {
+  if (a === b) return true;
+  const x = new Set(a.split(" ")), y = new Set(b.split(" "));
+  const comun = [...x].filter((w) => y.has(w)).length;
+  return comun >= 2 && (comun === x.size || comun === y.size);
+};
+const unicoQueCalza = (k, claves) => {
+  const c = [...claves].filter((g) => calzaNombre(k, g));
+  return c.length === 1 ? c[0] : null;
+};
 
 // Mercado Pago cobra lo mismo en cada link de pago: 45.600 de 1.200.000
 // (comprobante del 31-10-2026). Se descuenta a todas las ventas.
@@ -1101,11 +1116,24 @@ async function construirNegocio(jwt, deCuenta) {
 
   // Conciliacion: GHL (etapa Cerrada) contra el setter (resultado Cerro).
   const ghlCerradas = new Map(agendas.filter((a) => a.etapa === "Cerrada").map((a) => [normalizarNombre(a.nombre), a]));
-  const setterPorNombre = new Map(llamadas.map((l) => [normalizarNombre(l.prospecto), l]));
-  const claves = new Set([...ghlCerradas.keys(), ...llamadas.filter((l) => l.resultado === "Cerró").map((l) => normalizarNombre(l.prospecto))]);
+  // Una persona puede tener varias llamadas: manda la compra, y si no hubo, la mas reciente.
+  const setterPorNombre = new Map();
+  for (const l of llamadas) {
+    const k = normalizarNombre(l.prospecto);
+    const previa = setterPorNombre.get(k);
+    if (!previa || (previa.resultado !== "Cerró" && (l.resultado === "Cerró" || l.fecha > previa.fecha))) setterPorNombre.set(k, l);
+  }
+  // Cada compra del setter se cruza con su Cerrada de GHL aunque el nombre no sea identico.
+  const setterDeGhl = new Map();
+  for (const l of llamadas.filter((x) => x.resultado === "Cerró")) {
+    const k = normalizarNombre(l.prospecto);
+    setterDeGhl.set(ghlCerradas.has(k) ? k : unicoQueCalza(k, ghlCerradas.keys()) ?? k, k);
+  }
+  const claves = new Set([...ghlCerradas.keys(), ...setterDeGhl.keys()]);
   const conciliacion = [...claves].sort().map((k) => {
     const g = ghlCerradas.get(k);
-    const s = setterPorNombre.get(k);
+    const ks = setterDeGhl.get(k) ?? (setterPorNombre.has(k) ? k : unicoQueCalza(k, setterPorNombre.keys()));
+    const s = ks ? setterPorNombre.get(ks) : undefined;
     const valor = aNumero(g?.valor);
     const monto = aNumero(s?.monto_usd);
     // GHL mezcla monedas: el ticket se anota en USD (997) o en pesos (997.000).

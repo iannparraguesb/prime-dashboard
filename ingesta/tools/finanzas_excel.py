@@ -8,7 +8,8 @@ Uso:
 
 Entradas:
     .env                               META_ACCESS_TOKEN, META_AD_ACCOUNT_ID, GHL_TOKEN, GHL_LOCATION_ID
-    data/finanzas/llamadas-setter.csv  pestaña "Llamadas" del sheet de Rodolfo, exportada como CSV
+    El sheet del setter (pestaña "Llamadas"), publicado en la web: se descarga solo.
+    data/finanzas/llamadas-setter.csv  queda como copia local de esa descarga
     .tmp/audit-0925/ghl_opps.json      respaldo de GHL si el token falla (snapshot del 25-sep)
 
 Salida:
@@ -41,7 +42,10 @@ OUT = ROOT / "data" / "finanzas"
 SETTER_CSV = OUT / "llamadas-setter.csv"
 GHL_SNAPSHOT = ROOT / ".tmp" / "audit-0925" / "ghl_opps.json"
 GHL_BASE = "https://services.leadconnectorhq.com"
-SHEET_SETTER = "https://docs.google.com/spreadsheets/d/138NtITomg7kSMuA3Se7wskrN1-q5vTUgonawsL9h3ik"
+SHEET_SETTER_ID = "138NtITomg7kSMuA3Se7wskrN1-q5vTUgonawsL9h3ik"
+# gid de la pestaña "Llamadas".
+SHEET_SETTER_GID = "1202835348"
+SHEET_SETTER = f"https://docs.google.com/spreadsheets/d/{SHEET_SETTER_ID}"
 
 
 def load_env():
@@ -222,9 +226,33 @@ def fila_oportunidad(o, etapas):
 
 # ---------- Setter ----------
 
+def descargar_setter():
+    """Baja la pestaña "Llamadas" del sheet publicado y la deja en SETTER_CSV.
+
+    El sheet tiene que estar compartido como "cualquiera con el enlace". Si Google
+    responde con HTML (login o permiso), se conserva el CSV anterior y se avisa:
+    una descarga fallida no debe borrar las llamadas ya cargadas.
+    """
+    url = f"{SHEET_SETTER}/export?format=csv&gid={SHEET_SETTER_GID}"
+    req = urllib.request.Request(url, headers={"User-Agent": "prime-club-finanzas/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            crudo = r.read()
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        print(f"  ! Sheet del setter sin respuesta ({e}). Se usa el CSV local.", file=sys.stderr)
+        return False
+    texto = crudo.decode("utf-8-sig")
+    if not texto.lstrip().startswith("Fecha,"):
+        print("  ! El sheet no devolvió el CSV (¿dejó de estar público?). Se usa el CSV local.", file=sys.stderr)
+        return False
+    SETTER_CSV.parent.mkdir(parents=True, exist_ok=True)
+    SETTER_CSV.write_bytes(crudo)
+    return True
+
+
 def leer_setter():
     filas = []
-    with SETTER_CSV.open(encoding="utf-8") as f:
+    with SETTER_CSV.open(encoding="utf-8-sig") as f:
         for r in csv.DictReader(f):
             if not r["Fecha"].strip():
                 continue
