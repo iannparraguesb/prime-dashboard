@@ -37,7 +37,9 @@ export function mult(v: Numerico | undefined): string {
 
 export function fechaCorta(iso: string | null | undefined): string {
   if (!iso) return NADA;
-  const d = new Date(iso);
+  // Una fecha sin hora es un día del calendario, no un instante. Anclarla al
+  // mediodía local evita que Chile (UTC-3/UTC-4) muestre el día anterior.
+  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00` : iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
   return d.toLocaleDateString(ES, { day: "2-digit", month: "short", year: "2-digit" });
 }

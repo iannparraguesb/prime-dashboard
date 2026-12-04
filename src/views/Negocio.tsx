@@ -1,9 +1,14 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { SinDatosSeccion } from "../components/states";
 import { Badge, Base, Delta, NOMBRE_FORMATO, num, pct, NADA, haceCuanto } from "../components/ui";
 import { GraficoBarras } from "../components/GraficoBarras";
 import { Icono } from "../components/icons";
 import { METRICAS_META, ritmoMeta, enviarMeta, type Meta, type MetricaMeta } from "../lib/metas";
+import { enviarIdea } from "../lib/ideas";
+import { useVentasLocales, type VentaManual } from "../lib/ventas";
+import { Pipeline } from "../components/ventas/Pipeline";
+import { Utm } from "../components/ventas/Utm";
+import { VentaManualForm } from "../components/ventas/VentaManualForm";
 import type { Analisis, AtribucionVentas, Negocio as DatosNegocio, PeriodoNegocio, Numerico } from "../tipos";
 
 const ES = "es-CL";
@@ -25,6 +30,11 @@ const COLOR_VENTA = "#c67c0e";
 export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null; recargar: () => void }) {
   const n = d.negocio;
   const [mesSel, setMesSel] = useState<string | null>(null);
+  const ventasLocales = useVentasLocales();
+  const [form, setForm] = useState<{ abierto: boolean; inicial: VentaManual | null }>({ abierto: false, inicial: null });
+
+  const abrirForm = (inicial: VentaManual | null = null) => setForm({ abierto: true, inicial });
+  const cerrarForm = () => setForm((f) => ({ ...f, abierto: false }));
 
   if (!n || !n.meses.length) {
     return <SinDatosSeccion titulo="Todavía no hay datos del negocio" porque="Aparecerán apenas se carguen las ventas, las agendas y la inversión en anuncios." />;
@@ -74,11 +84,31 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
         </div>
       </section>
 
-      {n.atribucion ? <Atribucion a={n.atribucion} /> : null}
       <Embudo m={mes} />
+      {n.atribucion ? <Atribucion a={n.atribucion} desde={n.cobertura.setter?.desde ?? null} jwt={jwt} /> : null}
+
+      <Pipeline
+        n={n}
+        mes={{ inicio: mes.inicio, fin: mes.fin, nombre: nombreMes(mes.inicio) }}
+        ventas={ventasLocales.ventas}
+        etapas={ventasLocales.etapas}
+        alMover={ventasLocales.mover}
+        alRegistrar={() => abrirForm()}
+        alEditar={(v) => abrirForm(v)}
+        alBorrar={ventasLocales.borrarVenta}
+      />
+      <Utm ventas={ventasLocales.ventas} alCompletar={(v) => abrirForm(v)} />
+      <VentaManualForm
+        abierto={form.abierto}
+        inicial={form.inicial}
+        dolar={n.dolar}
+        alCerrar={cerrarForm}
+        alGuardar={(v) => { ventasLocales.guardarVenta(v); cerrarForm(); }}
+      />
+
       <Semanas semanas={n.semanas} />
       <Conciliacion n={n} />
-      <Llamadas n={n} />
+      <Llamadas n={n} m={mes} />
       <Agendas n={n} />
     </div>
   );
@@ -97,12 +127,12 @@ function Kpis({ m, previo }: { m: PeriodoNegocio; previo: PeriodoNegocio | null 
       <div className="card kpi">
         <div className="kpi-lbl"><Icono nombre="dinero" size={18} /> Facturación</div>
         <div className="kpi-val num">{usd(m.ingresos_usd)}</div>
-        <div className="kpi-pie">{m.ingresos_usd === null ? "sin registro de ventas este mes" : `en ${nombreMes(m.inicio)} · ${usd(m.ingresos_neto_usd)} después de la comisión de Mercado Pago`}</div>
+        <div className="kpi-pie">{m.ingresos_usd === null ? "sin registro este mes" : `${usd(m.ingresos_neto_usd)} neto de Mercado Pago`}</div>
       </div>
       <div className="card kpi">
         <div className="kpi-lbl"><Icono nombre="perfil" size={18} /> Clientes nuevos</div>
         <div className="kpi-val num">{num(m.ventas)}</div>
-        <div className="kpi-pie">{ticket ? `${usd(ticket)} promedio por cliente` : NADA}</div>
+        <div className="kpi-pie">{ticket ? `${usd(ticket)} por cliente` : NADA}</div>
       </div>
       <div className="card kpi">
         <div className="kpi-lbl"><Icono nombre="megafono" size={18} /> Invertido en anuncios</div>
@@ -111,14 +141,14 @@ function Kpis({ m, previo }: { m: PeriodoNegocio; previo: PeriodoNegocio | null 
           {!m.en_curso ? <Delta actual={m.gasto_usd} previo={previo?.gasto_usd} texto="vs. mes anterior" /> : null}</div>
       </div>
       <div className="card kpi">
-        <div className="kpi-lbl"><Icono nombre="alcance" size={18} /> Por cada US$1</div>
+        <div className="kpi-lbl"><Icono nombre="alcance" size={18} /> Vendido por US$1 en anuncios</div>
         <div className="kpi-val num">{m.roas_total === null ? NADA : `US$${m.roas_total.toLocaleString(ES, { maximumFractionDigits: 1 })}`}</div>
-        <div className="kpi-pie">vendidos por cada dólar en anuncios · {m.roas_anuncio === null ? NADA : `US$${m.roas_anuncio.toLocaleString(ES, { maximumFractionDigits: 1 })}`} contando solo clientes de anuncios</div>
+        <div className="kpi-pie">{m.roas_anuncio === null ? NADA : `US$${m.roas_anuncio.toLocaleString(ES, { maximumFractionDigits: 1 })} contando solo clientes de anuncios`}</div>
       </div>
       <div className="card kpi">
         <div className="kpi-lbl"><Icono nombre="calendario" size={18} /> Costo por agenda</div>
         <div className="kpi-val num">{usd(m.costo_agenda_usd)}</div>
-        <div className="kpi-pie">{num(m.agendas)} llamadas agendadas</div>
+        <div className="kpi-pie">{num(m.agendas)} agendas</div>
       </div>
     </div>
   );
@@ -269,22 +299,30 @@ function Pendientes({ n }: { n: DatosNegocio }) {
   const sinFuente = n.llamadas.filter((l) => !l.fuente).length;
   const sinPieza = n.atribucion ? n.atribucion.cobertura.ventas - n.atribucion.cobertura.con_pieza : 0;
   const items = [
-    conflictos ? { t: `${conflictos} ventas no coinciden entre GHL y el registro de llamadas`, a: "#conciliacion" } : null,
-    sinFuente ? { t: `${sinFuente} llamadas sin "de dónde vino" anotado`, a: "#llamadas" } : null,
-    sinPieza ? { t: `${sinPieza} ventas sin el link de la publicación o historia que las trajo`, a: "#atribucion" } : null,
-    total && sinOrigen / total > 0.3 ? { t: `${sinOrigen} de ${total} agendas llegaron sin saber de qué anuncio o publicación`, a: "#agendas" } : null,
-  ].filter(Boolean) as { t: string; a: string }[];
+    conflictos ? { n: conflictos, t: "ventas no cuadran entre GHL y el sheet", a: "#conciliacion" } : null,
+    sinPieza ? { n: sinPieza, t: "ventas sin link de la pieza que las trajo", a: "#atribucion" } : null,
+    sinFuente ? { n: sinFuente, t: "llamadas sin fuente anotada", a: "#llamadas" } : null,
+    total && sinOrigen / total > 0.3 ? { n: sinOrigen, t: `de ${num(total)} agendas sin UTM`, a: "#agendas" } : null,
+  ].filter(Boolean) as { n: number; t: string; a: string }[];
   if (!items.length) return null;
   return (
-    <div className="card neg-pendientes">
-      <span className="kpi-lbl">Para que los números sean exactos</span>
-      <ul>
-        {items.map((x) => (
-          <li key={x.t}><a href={x.a} onClick={(e) => { e.preventDefault(); document.querySelector(x.a)?.scrollIntoView({ behavior: "smooth" }); }}>{x.t}</a></li>
-        ))}
-      </ul>
+    <div className="neg-pendientes" role="group" aria-label="Datos por completar">
+      <span className="neg-pendientes-lbl"><Icono nombre="aviso" size={14} /> Por completar</span>
+      {items.map((x) => (
+        <a key={x.a} href={x.a} onClick={(e) => { e.preventDefault(); irA(x.a); }}>
+          <strong className="num">{num(x.n)}</strong> {x.t}
+        </a>
+      ))}
     </div>
   );
+}
+
+/** Lleva a una sección; si es un plegable cerrado, lo abre primero. */
+function irA(selector: string) {
+  const el = document.querySelector<HTMLElement>(selector);
+  if (!el) return;
+  if (el instanceof HTMLDetailsElement) el.open = true;
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 /** Monto con los que faltan anotados al lado: un monto vacio no suma cero. */
@@ -292,26 +330,27 @@ function facturado(ingresos: number, sinMonto: number) {
   return `${usd(ingresos)}${sinMonto ? ` + ${sinMonto} sin monto` : ""}`;
 }
 
-function Atribucion({ a }: { a: AtribucionVentas }) {
+function Atribucion({ a, desde, jwt }: { a: AtribucionVentas; desde: string | null; jwt: string | null }) {
   const c = a.cobertura;
   if (!c.ventas) return null;
   const faltan = [
-    c.sin_detalle ? `${c.sin_detalle} sin nada anotado en "Detalle de la fuente"` : null,
-    c.sin_link ? `${c.sin_link} con texto pero sin link de Instagram` : null,
-    c.link_sin_pieza ? `${c.link_sin_pieza} con un link que no es de una publicación o historia capturada de la cuenta` : null,
+    c.sin_detalle ? `${c.sin_detalle} sin detalle` : null,
+    c.sin_link ? `${c.sin_link} sin link de Instagram` : null,
+    c.link_sin_pieza ? `${c.link_sin_pieza} con link a otra cuenta o pieza no capturada` : null,
   ].filter(Boolean);
+  const max = Math.max(1, ...a.por_fuente.map((f) => f.ingresos_usd));
   return (
     <section id="atribucion">
-      <h2 className="sec-titulo">Qué contenido vendió</h2>
+      <h2 className="sec-titulo">Qué contenido vendió {desde ? <span className="sec-alcance">desde el {diaMes(desde)}</span> : null}</h2>
       {a.por_pieza.length ? (
         <div className="top-grilla">
-          {a.por_pieza.map((x, k) => <TarjetaVenta key={x.pieza.id} x={x} rango={k + 1} />)}
+          {a.por_pieza.map((x, k) => <TarjetaVenta key={x.pieza.id} x={x} rango={k + 1} jwt={jwt} />)}
         </div>
       ) : (
-        <div className="card" style={{ padding: "var(--e5)", color: "var(--texto-2)" }}>
-          Ninguna venta tiene todavía la publicación o historia que la trajo. Para verlas acá, el registro de llamadas
-          necesita el link de Instagram del reel o la historia en la columna "Detalle de la fuente".
-        </div>
+        <p className="neg-aviso">
+          Ninguna venta tiene todavía el link de la pieza que la trajo. Pega el link del reel o la historia en
+          “Detalle de la fuente” del sheet y aparece acá.
+        </p>
       )}
 
       <div className="tabla-caja" style={{ marginTop: "var(--e3)" }}>
@@ -328,7 +367,10 @@ function Atribucion({ a }: { a: AtribucionVentas }) {
               <tr key={f.fuente}>
                 <td>{f.fuente === "Sin anotar" ? <span style={{ color: "var(--texto-3)" }}>sin anotar</span> : f.fuente}</td>
                 <td className="n">{num(f.ventas)}</td>
-                <td className="n">{facturado(f.ingresos_usd, f.sin_monto)}</td>
+                <td className="n neg-celda-barra">
+                  <span className="neg-mini-barra" aria-hidden="true"><span style={{ width: `${(f.ingresos_usd / max) * 100}%` }} /></span>
+                  {facturado(f.ingresos_usd, f.sin_monto)}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -336,44 +378,94 @@ function Atribucion({ a }: { a: AtribucionVentas }) {
       </div>
 
       <Base>
-        {num(c.con_pieza)} de {num(c.ventas)} ventas tienen identificada la pieza que las trajo.
-        {faltan.length ? ` Del resto: ${faltan.join("; ")}.` : ""} La pieza se reconoce por el link de Instagram que
-        anota el setter; no se adivina por el texto.
+        {num(c.con_pieza)} de {num(c.ventas)} ventas con la pieza identificada{faltan.length ? ` · ${faltan.join(" · ")}` : ""}.
       </Base>
     </section>
   );
 }
 
-function TarjetaVenta({ x, rango }: { x: AtribucionVentas["por_pieza"][number]; rango: number }) {
+/** Formato de la pieza -> formato del banco de ideas. La historia no es una
+ *  pieza del calendario, pero se replica igual y el banco la acepta. */
+const FORMATO_IDEA: Record<string, "historia" | "carrusel" | "reel" | "post"> = {
+  REEL: "reel",
+  VIDEO: "reel",
+  CARRUSEL: "carrusel",
+  CAROUSEL_ALBUM: "carrusel",
+  IMAGEN: "post",
+  IMAGE: "post",
+};
+
+function TarjetaVenta({ x, rango, jwt }: { x: AtribucionVentas["por_pieza"][number]; rango: number; jwt: string | null }) {
   const p = x.pieza;
   const historia = p.tipo === "historia";
+  const [estado, setEstado] = useState<{ tipo: "quieto" | "guardando" | "guardada" | "error"; texto?: string }>({ tipo: "quieto" });
+
+  const titulo = historia
+    ? `Replicar historia del ${p.fecha ? diaMes(p.fecha.slice(0, 10)) : "día sin fecha"}`
+    : `Replicar: ${p.titulo || "pieza que vendió"}`;
+
+  const replicar = async () => {
+    setEstado({ tipo: "guardando" });
+    try {
+      await enviarIdea(jwt, "POST", {
+        titulo: titulo.slice(0, 200),
+        formato: historia ? "historia" : FORMATO_IDEA[p.formato ?? ""] ?? "reel",
+        hook: p.titulo ? p.titulo.slice(0, 300) : null,
+        motivo: `Vendió ${x.ventas === 1 ? "1 venta" : `${num(x.ventas)} ventas`} (${facturado(x.ingresos_usd, x.sin_monto)}). Repetir el ángulo, no la pieza igual.`.slice(0, 500),
+        origen: "propia",
+        referencia_url: p.permalink,
+        referencia_thumb: p.thumb,
+      });
+      setEstado({ tipo: "guardada" });
+    } catch (e) {
+      setEstado({ tipo: "error", texto: e instanceof Error ? e.message : "No se pudo guardar." });
+    }
+  };
+
   return (
-    <a className="top-pieza" href={p.permalink} target="_blank" rel="noreferrer">
-      <div className="top-media">
-        {p.thumb ? <img src={p.thumb} alt="" loading="lazy" /> : <span className="cal-sin-img" />}
-        <span className="top-rango">{rango}</span>
-        <span className="top-formato">{historia ? "Historia" : NOMBRE_FORMATO[p.formato ?? ""] ?? p.formato ?? ""}</span>
-      </div>
-      <div className="top-cuerpo">
-        <p>{historia ? `Historia del ${p.fecha ? diaMes(p.fecha.slice(0, 10)) : "día sin fecha"}` : p.titulo || "Sin texto"}</p>
-        <div className="top-mets">
-          <span title="Facturado"><Icono nombre="dinero" size={12} /> {facturado(x.ingresos_usd, x.sin_monto)}</span>
-          <span title="Ventas"><Icono nombre="perfil" size={12} /> {x.ventas === 1 ? "1 venta" : `${num(x.ventas)} ventas`}</span>
+    <article className="top-item">
+      <a className="top-pieza" href={p.permalink} target="_blank" rel="noreferrer">
+        <div className="top-media">
+          {p.thumb ? <img src={p.thumb} alt="" loading="lazy" /> : <span className="cal-sin-img" />}
+          <span className="top-rango">{rango}</span>
+          <span className="top-formato">{historia ? "Historia" : NOMBRE_FORMATO[p.formato ?? ""] ?? p.formato ?? ""}</span>
         </div>
-        {!historia && p.fecha ? <small>{diaMes(p.fecha.slice(0, 10))}</small> : null}
+        <div className="top-cuerpo">
+          <p>{historia ? `Historia del ${p.fecha ? diaMes(p.fecha.slice(0, 10)) : "día sin fecha"}` : p.titulo || "Sin texto"}</p>
+          <div className="top-mets">
+            <span title="Facturado"><Icono nombre="dinero" size={12} /> {facturado(x.ingresos_usd, x.sin_monto)}</span>
+            <span title="Ventas"><Icono nombre="perfil" size={12} /> {x.ventas === 1 ? "1 venta" : `${num(x.ventas)} ventas`}</span>
+          </div>
+          {!historia && p.fecha ? <small>{diaMes(p.fecha.slice(0, 10))}</small> : null}
+        </div>
+      </a>
+      <div className="top-acciones">
+        <button
+          className="btn btn-mini"
+          onClick={() => void replicar()}
+          disabled={estado.tipo === "guardando" || estado.tipo === "guardada" || !jwt}
+          title={!jwt ? "Necesita sesión" : "Crea una idea en Mesa de trabajo con el ángulo que vendió"}
+        >
+          <Icono nombre="idea" size={13} />
+          {estado.tipo === "guardando" ? "Guardando…" : estado.tipo === "guardada" ? "Está en Mesa de trabajo" : "Replicar"}
+        </button>
+        {estado.tipo === "error" ? <span className="top-error" role="alert">{estado.texto}</span> : null}
       </div>
-    </a>
+    </article>
   );
 }
 
 function Embudo({ m }: { m: PeriodoNegocio }) {
   const pasos = [
     { nombre: "Agendaron llamada", v: m.agendas },
-    { nombre: "Llamadas hechas", v: m.llamadas },
+    // Solo las que tienen asistencia anotada: una llamada de mañana, o una sin
+    // anotar, todavía no es una llamada hecha ni una inasistencia.
+    { nombre: "Llamadas hechas", v: m.llamadas_con_resultado },
     { nombre: "Se presentaron", v: m.asistieron },
     { nombre: "Compraron", v: m.ventas },
   ];
   const max = Math.max(...pasos.map((p) => p.v ?? 0), 1);
+  const pendientes = m.llamadas !== null && m.llamadas_con_resultado !== null ? m.llamadas - m.llamadas_con_resultado : 0;
   return (
     <section>
       <h2 className="sec-titulo">De la agenda a la venta · {nombreMes(m.inicio)}</h2>
@@ -395,6 +487,7 @@ function Embudo({ m }: { m: PeriodoNegocio }) {
           );
         })}
       </div>
+      {pendientes > 0 ? <Base>{num(pendientes)} llamadas más están agendadas o sin resultado anotado en el sheet.</Base> : null}
     </section>
   );
 }
@@ -404,8 +497,7 @@ function Semanas({ semanas }: { semanas: PeriodoNegocio[] }) {
   const dash = <span style={{ color: "var(--texto-3)" }}>{NADA}</span>;
   const v = (x: Numerico, f: (y: number) => string) => (x === null ? dash : f(x));
   return (
-    <section>
-      <h2 className="sec-titulo">Semana a semana</h2>
+    <Plegable id="semanas" titulo="Semana a semana" resumen={`${num(semanas.length)} semanas · inversión, agendas y ventas`}>
       <div className="tabla-caja">
         <table>
           <thead>
@@ -436,55 +528,73 @@ function Semanas({ semanas }: { semanas: PeriodoNegocio[] }) {
           </tbody>
         </table>
       </div>
-    </section>
+    </Plegable>
   );
 }
 
 function Conciliacion({ n }: { n: DatosNegocio }) {
   const revisar = n.conciliacion.filter((c) => !c.ok);
+  const ok = n.conciliacion.length - revisar.length;
   if (!n.conciliacion.length) return null;
+  if (!revisar.length) {
+    return (
+      <section id="conciliacion">
+        <h2 className="sec-titulo">Ventas por confirmar</h2>
+        <p className="neg-aviso">Las {num(ok)} ventas coinciden entre GHL y el sheet.</p>
+      </section>
+    );
+  }
+  const acciones = new Map<string, number>();
+  for (const c of revisar) acciones.set(textoAccion(c.estado), (acciones.get(textoAccion(c.estado)) ?? 0) + 1);
+  const resumen = [...acciones].sort((x, y) => y[1] - x[1]).map(([t, k]) => `${t}: ${num(k)}`).join(" · ");
   return (
-    <section id="conciliacion">
-      <h2 className="sec-titulo">Ventas por confirmar {revisar.length ? <Badge tono="mal">{revisar.length}</Badge> : null}</h2>
+    <Plegable id="conciliacion" titulo={`${num(revisar.length)} ventas por confirmar`} resumen={resumen}>
       <div className="tabla-caja">
         <table>
           <thead>
             <tr>
               <th>Cliente</th>
               <th>En GHL</th>
-              <th>En el registro de llamadas</th>
-              <th>Qué falta</th>
+              <th>En el sheet</th>
+              <th>Qué hacer</th>
             </tr>
           </thead>
           <tbody>
-            {n.conciliacion.map((c) => (
+            {revisar.map((c) => (
               <tr key={c.prospecto}>
                 <td>{c.prospecto}</td>
                 <td>{c.ghl_etapa ? `Cerrada${c.ghl_valor ? (c.ghl_moneda === "CLP" ? ` · CLP ${c.ghl_valor.toLocaleString(ES)} (≈ ${usd(c.ghl_valor_usd)})` : ` · ${usd(c.ghl_valor)}`) : ""}` : NADA}</td>
                 <td>{c.setter_resultado === "Cerró" ? `Compró · ${usd(c.setter_monto_usd)}` : c.setter_asistio === "No" ? "No se presentó" : c.setter_resultado ?? "No aparece"}</td>
-                <td style={{ whiteSpace: "normal" }}>{c.ok ? <Badge tono="bien">Todo OK</Badge> : textoAccion(c.estado)}</td>
+                <td style={{ whiteSpace: "normal" }}>{textoAccion(c.estado)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-    </section>
+      {ok ? <Base>{num(ok)} ventas ya coinciden entre GHL y el sheet.</Base> : null}
+    </Plegable>
   );
 }
 
 function textoAccion(estado: string) {
   if (estado.startsWith("Monto distinto")) return "Corregir el monto en GHL";
-  if (estado.startsWith("Solo en GHL")) return "Anotarla en el registro de llamadas";
+  if (estado.startsWith("Solo en GHL")) return "Anotarla en el sheet";
   if (estado.startsWith("Solo en el setter")) return "Moverla a Cerrada en GHL";
   return "Confirmar con Leo si compró";
 }
 
-function Llamadas({ n }: { n: DatosNegocio }) {
-  if (!n.llamadas.length) return null;
+function Llamadas({ n, m }: { n: DatosNegocio; m: PeriodoNegocio }) {
+  const delMes = n.llamadas.filter((l) => l.fecha >= m.inicio && l.fecha <= m.fin);
+  if (!delMes.length) return null;
   const gris = (t: string) => <span style={{ color: "var(--texto-3)" }}>{t}</span>;
+  const compraron = delMes.filter((l) => l.resultado === "Cerró").length;
+  const conSeguimiento = delMes.some((l) => l.seguimiento);
   return (
-    <section id="llamadas">
-      <h2 className="sec-titulo">Llamadas de venta</h2>
+    <Plegable
+      id="llamadas"
+      titulo={`Llamadas de ${nombreMes(m.inicio)}`}
+      resumen={`${num(delMes.length)} llamadas · ${num(compraron)} compraron`}
+    >
       <div className="tabla-caja">
         <table>
           <thead>
@@ -495,32 +605,45 @@ function Llamadas({ n }: { n: DatosNegocio }) {
               <th>Se presentó</th>
               <th>Resultado</th>
               <th className="n">Monto</th>
-              <th>Próximo seguimiento</th>
+              {conSeguimiento ? <th>Seguimiento</th> : null}
             </tr>
           </thead>
           <tbody>
-            {n.llamadas.map((l) => (
-              <tr key={`${l.fecha}-${l.prospecto}`}>
+            {delMes.map((l, k) => (
+              <tr key={`${l.fecha}-${l.prospecto}-${k}`}>
                 <td>{diaMes(l.fecha)}</td>
                 <td>{l.prospecto}</td>
                 <td>{l.fuente ?? gris("sin anotar")}</td>
-                <td>{l.asistio ?? gris("por confirmar")}</td>
+                <td>{l.asistio ?? gris(l.fecha > n.hoy ? "agendada" : "por confirmar")}</td>
                 <td>{l.resultado === "Cerró" ? <Badge tono="bien">Compró</Badge> : l.resultado ?? NADA}</td>
-                <td className="n">{usd(l.monto_usd)}</td>
-                <td>{l.seguimiento ?? NADA}</td>
+                <td className="n">{l.monto_usd === null ? "" : usd(l.monto_usd)}</td>
+                {conSeguimiento ? <td>{l.seguimiento ?? ""}</td> : null}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-    </section>
+    </Plegable>
+  );
+}
+
+/** Sección de detalle que arranca cerrada: el resumen ya dice cuánto hay. */
+function Plegable({ id, titulo, resumen, children }: { id: string; titulo: string; resumen: string; children: ReactNode }) {
+  return (
+    <details className="neg-plegable" id={id}>
+      <summary>
+        <span className="neg-plegable-titulo">{titulo}</span>
+        <span className="neg-plegable-resumen">{resumen}</span>
+        <Icono nombre="chevron" size={16} />
+      </summary>
+      {children}
+    </details>
   );
 }
 
 function Agendas({ n }: { n: DatosNegocio }) {
   return (
-    <section id="agendas">
-      <h2 className="sec-titulo">Últimas agendas</h2>
+    <Plegable id="agendas" titulo="Últimas agendas" resumen={`${num(n.agendas_recientes.length)} más recientes en GHL`}>
       <div className="tabla-caja">
         <table>
           <thead>
@@ -545,6 +668,6 @@ function Agendas({ n }: { n: DatosNegocio }) {
           </tbody>
         </table>
       </div>
-    </section>
+    </Plegable>
   );
 }

@@ -7,8 +7,9 @@ Uso:
     python3 tools/finanzas_a_supabase.py --desde 2026-10-01
 
 Antes de correrlo:
-    1. Exportar la pestaña "Llamadas" del sheet del setter a data/finanzas/llamadas-setter.csv
-       (Archivo → Descargar → CSV). El script no tiene acceso a Google.
+    1. El sheet del setter (pestaña "Llamadas") tiene que seguir publicado para
+       "cualquiera con el enlace": el script lo descarga solo. Si Google no responde,
+       se conserva el registro ya cargado.
     2. La migración supabase/migrations/0011_negocio.sql de prime-dashboard tiene que estar aplicada.
 
 Extrae con las mismas funciones que tools/finanzas_excel.py: el Excel y el panel leen idénticos números.
@@ -62,6 +63,43 @@ def reemplazar(tabla, filtro, filas):
         upsert(tabla, filas)
     else:
         print(f"  {tabla}: 0 filas")
+
+
+def filas_setter(setter):
+    """Filas de negocio_llamada con id estable: fecha + prospecto.
+
+    Si el sheet repite a la misma persona el mismo día, la segunda fila lleva
+    sufijo "#2": son dos llamadas, no una, y la base no acepta ids repetidos.
+    """
+    vistos = {}
+    filas = []
+    for s in setter:
+        base = f"{s['fecha']}|{' '.join(s['prospecto'].lower().split())}"
+        vistos[base] = vistos.get(base, 0) + 1
+        clave = base if vistos[base] == 1 else f"{base}#{vistos[base]}"
+        filas.append({
+            "id": hashlib.sha1(clave.encode()).hexdigest()[:16],
+            "fecha": s["fecha"], "prospecto": s["prospecto"], "fuente": s["fuente"] or None,
+            "detalle": s["detalle"] or None, "asistio": s["asistio"] or None, "nota": s["nota"],
+            "resultado": s["resultado"] or None, "plan": s["plan"] or None, "monto_usd": s["monto"],
+            "objecion": s["objecion"] or None, "seguimiento": s["seguimiento"] or None,
+        })
+    return filas
+
+
+def cargar_setter(setter):
+    """Reemplaza negocio_llamada por el sheet completo sin dejarla nunca vacía:
+    primero inserta o actualiza, después borra solo las filas que ya no están."""
+    filas = filas_setter(setter)
+    if not filas:
+        print("  el sheet vino sin llamadas: no se toca el registro ya cargado")
+        return filas
+    upsert("negocio_llamada", filas)
+    ids = ",".join(f["id"] for f in filas)
+    rest("DELETE", f"negocio_llamada?id=not.in.({ids})", prefer="return=minimal")
+    cobertura("setter", min(s["fecha"] for s in setter), dt.date.today(),
+              f"Sheet del setter ({fx.SHEET_SETTER}), descargado {dt.date.today()}. Antes del inicio = sin dato.")
+    return filas
 
 
 def cobertura(fuente, desde, hasta, nota):
@@ -125,25 +163,13 @@ def main():
         cobertura("ghl", a.desde, dt.date.today(), f"GHL API v2, consultada {dt.date.today()}")
 
     print("Setter…")
-    if not fx.SETTER_CSV.exists():
-        # En la nube no hay acceso a Google: el registro del setter se carga a mano
-        # y se conserva lo ultimo que se subio.
+    # El sheet es la fuente: se baja en cada corrida, también en la diaria de GitHub.
+    # Si la descarga falla y no hay CSV previo, no se toca negocio_llamada.
+    if not fx.descargar_setter() and not fx.SETTER_CSV.exists():
         print(f"  sin {fx.SETTER_CSV.name}: se conserva el registro ya cargado")
         print("Listo.")
         return
-    setter = fx.leer_setter()
-    filas = [{
-        "id": hashlib.sha1(f"{s['fecha']}|{' '.join(s['prospecto'].lower().split())}".encode()).hexdigest()[:16],
-        "fecha": s["fecha"], "prospecto": s["prospecto"], "fuente": s["fuente"] or None,
-        "detalle": s["detalle"] or None, "asistio": s["asistio"] or None, "nota": s["nota"],
-        "resultado": s["resultado"] or None, "plan": s["plan"] or None, "monto_usd": s["monto"],
-        "objecion": s["objecion"] or None, "seguimiento": s["seguimiento"] or None,
-    } for s in setter]
-    # El CSV es el sheet completo: se reemplaza entero.
-    reemplazar("negocio_llamada", "id=not.is.null", filas)
-    if setter:
-        cobertura("setter", min(s["fecha"] for s in setter), dt.date.today(),
-                  f"Sheet del setter ({fx.SHEET_SETTER}), CSV exportado. Antes del inicio = sin dato.")
+    cargar_setter(fx.leer_setter())
     print("Listo.")
 
 
