@@ -122,6 +122,8 @@ export const hoy = () => new Date().toISOString().slice(0, 10);
 
 export const normalizar = (t: string | null | undefined) =>
   String(t ?? "")
+    // El sheet a veces trae la ñ rota como ";" ("Acu;a"): se lee como n.
+    .replace(/;/g, "n")
     .toLowerCase()
     .normalize("NFD")
     // Quita tildes y deja solo letras, numeros y espacios: "Jose  Perez" y
@@ -199,7 +201,9 @@ export function clientesDe(n: DatosNegocio, ventas: VentaManual[], etapas: Recor
     const x = asegurar(c.prospecto);
     if (c.ghl_etapa === "Cerrada") x.etapa = "cerro";
     x.monto_usd = x.monto_usd ?? usdDe(c.setter_monto_usd) ?? usdDe(c.ghl_valor_usd);
-    fechar(x, c.ghl_fecha);
+    // El cambio de etapa en GHL puede ser muy posterior a la venta (por
+    // ejemplo, al sincronizar el sheet): solo fecha a quien no tiene otra.
+    if (!x.fecha) fechar(x, c.ghl_fecha);
   }
 
   for (const v of ventas) {

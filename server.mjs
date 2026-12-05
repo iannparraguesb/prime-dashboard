@@ -107,7 +107,7 @@ const MAX_FILAS = 10000;
 /** Trae una tabla o vista completa, paginando por Range para no depender del
  *  limite de filas que tenga configurado el proyecto. */
 async function traer(recurso, consulta = "select=*", jwt = null) {
-  const orden = { cuenta:"id", cuenta_metrica:"cuenta_id,fecha_snapshot,fuente", pieza:"post_id", pieza_metrica:"post_id,fecha_snapshot,fuente", v_pieza_ultima:"post_id", pieza_pilar:"post_id,pilar", config:"clave", v_pieza_ranking:"post_id", v_base_formato:"cuenta_id,formato", v_pilar_rendimiento:"pilar", v_efecto_palabra_clave:"pide_palabra_clave", audiencia_snapshot:"fecha_snapshot,corte,clave", historia:"historia_id", historia_metrica:"historia_id,fecha_snapshot", v_anuncio:"ad_id", v_campana:"campana,moneda", usuario:"id", negocio_gasto_diario:"fecha,campana_id", negocio_dolar:"mes", negocio_agenda:"id", negocio_lead:"id", negocio_llamada:"id", negocio_carga:"fuente", meta_mensual:"mes,metrica" };
+  const orden = { cuenta:"id", cuenta_metrica:"cuenta_id,fecha_snapshot,fuente", pieza:"post_id", pieza_metrica:"post_id,fecha_snapshot,fuente", v_pieza_ultima:"post_id", pieza_pilar:"post_id,pilar", config:"clave", v_pieza_ranking:"post_id", v_base_formato:"cuenta_id,formato", v_pilar_rendimiento:"pilar", v_efecto_palabra_clave:"pide_palabra_clave", audiencia_snapshot:"fecha_snapshot,corte,clave", historia:"historia_id", historia_metrica:"historia_id,fecha_snapshot", v_anuncio:"ad_id", v_campana:"campana,moneda", usuario:"id", negocio_gasto_diario:"fecha,campana_id", negocio_dolar:"mes", negocio_agenda:"id", negocio_lead:"id", negocio_llamada:"id", negocio_carga:"fuente", meta_mensual:"mes,metrica", cliente_ficha:"clave", cliente_nota:"creado_en.desc,id" };
   if (!consulta.includes("order=") && orden[recurso]) consulta += `&order=${orden[recurso]}`;
   const filas = [];
   for (let desde = 0; desde < MAX_FILAS; desde += PAGINA) {
@@ -1017,8 +1017,14 @@ async function construirNegocio(jwt, deCuenta) {
   ]);
   // Sin la migracion 0015 la tabla no existe: Negocio sigue funcionando y el
   // panel avisa que las metas no estan disponibles, en vez de caerse entero.
-  const metas = await traer("meta_mensual", "select=mes,metrica,objetivo", jwt)
-    .catch((e) => (/PGRST205|42P01/.test(String(e?.message)) ? null : Promise.reject(e)));
+  const sinTabla = (e) => (/PGRST205|42P01/.test(String(e?.message)) ? null : Promise.reject(e));
+  const metas = await traer("meta_mensual", "select=mes,metrica,objetivo", jwt).catch(sinTabla);
+  // Ficha de clientes (0019). Sin la migracion, el pipeline se ve igual pero
+  // la ficha avisa que todavia no puede guardar.
+  const [fichas, notas] = await Promise.all([
+    traer("cliente_ficha", "select=clave,nombre,plan,fecha_cierre,forma_pago,cuotas,pagado_usd,proximo_paso,proximo_fecha,actualizado_en", jwt).catch(sinTabla),
+    traer("cliente_nota", "select=id,clave,tipo,texto,autor,creado_en", jwt).catch(sinTabla),
+  ]);
   // Solo las piezas cuyo link anoto el setter en una venta: el catalogo entero
   // son miles de filas. El like es un prefiltro; el cruce exacto lo hace
   // atribuirVentas comparando la clave completa.
@@ -1190,6 +1196,10 @@ async function construirNegocio(jwt, deCuenta) {
       etapas: contar(agendas, "etapa"),
       fuente_llamadas: contar(llamadas, "fuente"),
       metas: metas === null ? null : metas.map((m) => ({ mes: m.mes, metrica: m.metrica, objetivo: aNumero(m.objetivo) })),
+      clientes: fichas === null || notas === null ? null : {
+        fichas: fichas.map((f) => ({ ...f, cuotas: aNumero(f.cuotas), pagado_usd: aNumero(f.pagado_usd) })),
+        notas,
+      },
       atribucion: atribuirVentas(
         llamadas,
         piezas.map((p) => ({ id: p.post_id, permalink: p.permalink, fecha: p.fecha_publicacion, formato: p.formato,
@@ -1387,6 +1397,8 @@ async function atender(req, res) {
     "/api/ideas": ["GET", "POST", "PATCH"],
     "/api/ideas/sugerencias": ["GET"],
     "/api/metas": ["POST", "DELETE"],
+    "/api/clientes": ["POST"],
+    "/api/clientes/notas": ["POST", "DELETE"],
     "/api/registro": ["POST"],
     "/api/invitaciones": ["GET", "POST", "DELETE"],
     "/api/yo": ["GET"],
@@ -1462,6 +1474,8 @@ async function atender(req, res) {
   if (url.pathname === "/api/ideas/sugerencias") return json(res, await listarSugerencias(url.searchParams, jwt, cuentaId));
   if (url.pathname === "/api/ideas") return await ideas(req, res, user);
   if (url.pathname === "/api/metas") return await metas(req, res, user);
+  if (url.pathname === "/api/clientes") return await fichaCliente(req, res, user);
+  if (url.pathname === "/api/clientes/notas") return await notaCliente(req, res, user);
   if (url.pathname === "/api/invitaciones") return await rutaInvitaciones(req, res, user, ENV);
   // Espia. El equipo comparte una lista; cada alumno tiene la suya. El dueño de
   // cada fila lo pone la base a partir de la sesion (0018), nunca este codigo.
@@ -1622,6 +1636,73 @@ async function metas(req, res, { jwt, rol }) {
   });
   comprobarEscritura(r);
   return json(res, { ok: true, meta: r.datos?.[0] ?? null });
+}
+
+const FORMAS_PAGO = ["mercado_pago", "transferencia", "tarjeta", "efectivo", "otro"];
+const TIPOS_NOTA = ["nota", "llamada", "objecion", "pago"];
+
+function claveCliente(v) {
+  const t = textField(v, "El cliente", 160);
+  if (!/^[a-z0-9 ]+$/.test(t)) throw new HttpError(400, "El cliente no es válido.");
+  return t;
+}
+function fechaOpcional(v, campo) {
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new HttpError(400, `${campo} no es válida.`);
+  return v;
+}
+function numeroOpcional(v, campo, min, max, entero = false) {
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max || (entero && !Number.isInteger(v))) {
+    throw new HttpError(400, `${campo} no es válido.`);
+  }
+  return v;
+}
+
+/** Ficha de un cliente del pipeline (0019): detalle del cierre y proximo paso.
+ *  El monto no se guarda aca: lo dice el sheet del setter. */
+async function fichaCliente(req, res, { jwt, rol }) {
+  if (rol !== "admin") throw new HttpError(403, "Solo administración puede editar la ficha de un cliente.");
+  const b = await readBody(req);
+  const fila = {
+    clave: claveCliente(b.clave),
+    nombre: textField(b.nombre, "El nombre", 160),
+    plan: textField(b.plan, "El plan", 80, true),
+    fecha_cierre: fechaOpcional(b.fecha_cierre, "La fecha de cierre"),
+    forma_pago: b.forma_pago === null || b.forma_pago === undefined || b.forma_pago === "" ? null : opcion(b.forma_pago, FORMAS_PAGO, "La forma de pago"),
+    cuotas: numeroOpcional(b.cuotas, "Las cuotas", 1, 36, true),
+    pagado_usd: numeroOpcional(b.pagado_usd, "Lo pagado", 0, 999999),
+    proximo_paso: textField(b.proximo_paso, "El próximo paso", 300, true),
+    proximo_fecha: fechaOpcional(b.proximo_fecha, "La fecha del próximo paso"),
+  };
+  const r = await rest("cliente_ficha?on_conflict=clave", {
+    jwt, metodo: "POST", prefer: "resolution=merge-duplicates,return=representation", cuerpo: [fila],
+  });
+  comprobarEscritura(r);
+  const f = r.datos?.[0] ?? null;
+  return json(res, { ok: true, ficha: f && { ...f, cuotas: aNumero(f.cuotas), pagado_usd: aNumero(f.pagado_usd) } });
+}
+
+/** Bitacora del cliente: POST agrega una nota, DELETE la quita. No se editan. */
+async function notaCliente(req, res, { jwt, rol, email }) {
+  if (rol !== "admin") throw new HttpError(403, "Solo administración puede escribir notas de clientes.");
+  const b = await readBody(req);
+  if (req.method === "DELETE") {
+    const r = await rest(`cliente_nota?id=eq.${uuid(b.id)}`, { jwt, metodo: "DELETE", prefer: "return=representation" });
+    comprobarEscritura(r);
+    return json(res, { ok: true });
+  }
+  const r = await rest("cliente_nota", {
+    jwt, metodo: "POST", prefer: "return=representation",
+    cuerpo: [{
+      clave: claveCliente(b.clave),
+      tipo: b.tipo === undefined ? "nota" : opcion(b.tipo, TIPOS_NOTA, "El tipo de nota"),
+      texto: textField(b.texto, "La nota", 2000),
+      autor: email ? String(email).slice(0, 160) : null,
+    }],
+  });
+  comprobarEscritura(r);
+  return json(res, { ok: true, nota: r.datos?.[0] ?? null });
 }
 
 async function ideas(req, res, { jwt, rol }) {
