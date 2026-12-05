@@ -3,6 +3,8 @@ import { Badge, NADA, fechaCorta } from "../ui";
 import { Icono } from "../icons";
 import type { Negocio as DatosNegocio, Numerico } from "../../tipos";
 import { ETAPAS, clientesDe, totales, type Cliente, type Etapa, type VentaManual } from "../../lib/ventas";
+import type { Clientes } from "../../lib/clientes";
+import { FichaCliente } from "./FichaCliente";
 
 const ES = "es-CL";
 const usd = (v: number | null | undefined) =>
@@ -17,13 +19,16 @@ const TOPE = 6;
  *  cambiarla de etapa; el selector de la tarjeta hace lo mismo con teclado,
  *  que es como se mueve sin mouse. Las etapas forzadas viven en el borrador local. */
 export function Pipeline({
-  n, mes, ventas, etapas, alMover, alRegistrar, alEditar, alBorrar,
+  n, mes, ventas, etapas, clientes: datos, editable, alMover, alRegistrar, alEditar, alBorrar,
 }: {
   n: DatosNegocio;
   /** Mes elegido arriba: solo entran las personas con actividad en ese rango. */
   mes: { inicio: string; fin: string; nombre: string };
   ventas: VentaManual[];
   etapas: Record<string, Etapa>;
+  /** Fichas y notas guardadas en Supabase. */
+  clientes: Clientes;
+  editable: boolean;
   alMover: (id: string, etapa: Etapa) => void;
   alRegistrar: () => void;
   alEditar: (v: VentaManual) => void;
@@ -32,9 +37,11 @@ export function Pipeline({
   const [arrastrando, setArrastrando] = useState<string | null>(null);
   const [sobre, setSobre] = useState<Etapa | null>(null);
   const [abiertas, setAbiertas] = useState<Partial<Record<Etapa, boolean>>>({});
+  const [elegido, setElegido] = useState<string | null>(null);
   const clientes = clientesDe(n, ventas, etapas).filter((c) => c.fecha && c.fecha >= mes.inicio && c.fecha <= mes.fin);
   const t = totales(ventas);
   const cerrados = clientes.filter((c) => c.etapa === "cerro");
+  const enFicha = elegido ? clientes.find((c) => c.id === elegido) ?? null : null;
 
   return (
     <section id="pipeline">
@@ -88,6 +95,10 @@ export function Pipeline({
                     alEmpezar={() => setArrastrando(c.id)}
                     alTerminar={() => { setArrastrando(null); setSobre(null); }}
                     alMover={alMover}
+                    alAbrir={() => setElegido(c.id)}
+                    notas={datos.cuantasNotas(c.id)}
+                    proximo={datos.fichas[c.id]?.proximo_fecha ?? null}
+                    saldo={saldoDe(c, datos.fichas[c.id]?.pagado_usd)}
                   />
                 ))}
                 {!enColumna.length ? <p className="pipe-vacio">Nadie en esta etapa</p> : null}
@@ -106,7 +117,11 @@ export function Pipeline({
         })}
       </div>
 
-      <p className="base">Si mueves una tarjeta, el cambio queda solo en este navegador: no se escribe en GHL ni en el sheet.</p>
+      <p className="base">Abre una tarjeta para anotar el pago, el próximo paso y notas. Si la mueves de etapa, el cambio queda solo en este navegador.</p>
+
+      {enFicha ? (
+        <FichaCliente c={enFicha} n={n} clientes={datos} editable={editable} alMover={alMover} alCerrar={() => setElegido(null)} />
+      ) : null}
 
       {t.ventas ? (
         <div className="ventas-mano">
@@ -162,14 +177,27 @@ export function Pipeline({
   );
 }
 
+function saldoDe(c: Cliente, pagado: number | null | undefined) {
+  if (c.etapa !== "cerro" || c.monto_usd === null || pagado === null || pagado === undefined) return null;
+  const s = c.monto_usd - pagado;
+  return s > 0.5 ? s : null;
+}
+
+const MES_CORTO = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const diaMes = (iso: string) => `${Number(iso.slice(8, 10))} ${MES_CORTO[Number(iso.slice(5, 7)) - 1]}`;
+
 function Tarjeta({
-  c, arrastrando, alEmpezar, alTerminar, alMover,
+  c, arrastrando, alEmpezar, alTerminar, alMover, alAbrir, notas, proximo, saldo,
 }: {
   c: Cliente;
   arrastrando: boolean;
   alEmpezar: () => void;
   alTerminar: () => void;
   alMover: (id: string, etapa: Etapa) => void;
+  alAbrir: () => void;
+  notas: number;
+  proximo: string | null;
+  saldo: number | null;
 }) {
   const montoC = monto(c.monto_usd);
   return (
@@ -178,6 +206,11 @@ function Tarjeta({
       draggable
       data-arrastrando={arrastrando}
       data-manual={c.manual}
+      onClick={(ev) => {
+        // El selector de etapa y el botón del nombre manejan su propio clic.
+        if ((ev.target as HTMLElement).closest("select, label, button")) return;
+        alAbrir();
+      }}
       onDragStart={(ev) => {
         ev.dataTransfer.setData("text/plain", c.id);
         ev.dataTransfer.effectAllowed = "move";
@@ -186,7 +219,7 @@ function Tarjeta({
       onDragEnd={alTerminar}
     >
       <div className="pipe-tarjeta-nombre">
-        {c.nombre}
+        <button type="button" className="pipe-abrir" onClick={alAbrir} aria-haspopup="dialog">{c.nombre}</button>
         {c.manual ? <span className="pipe-mano" title="Cargada a mano">manual</span> : null}
       </div>
       <div className="pipe-tarjeta-meta">
@@ -195,6 +228,13 @@ function Tarjeta({
         {montoC !== null ? <span className="pipe-monto num">{usd(montoC)}</span> : null}
       </div>
       {c.detalle ? <p className="pipe-detalle">{c.detalle}</p> : null}
+      {notas || proximo || saldo !== null ? (
+        <div className="pipe-senales">
+          {saldo !== null ? <span className="pipe-saldo num">Debe {usd(saldo)}</span> : null}
+          {proximo ? <span><Icono nombre="reloj" size={11} /> {diaMes(proximo)}</span> : null}
+          {notas ? <span aria-label={`${notas} notas`}><Icono nombre="comentario" size={11} /> {notas}</span> : null}
+        </div>
+      ) : null}
       <label className="pipe-mover">
         <span className="pipe-sr">Mover a otra etapa</span>
         <select value={c.etapa} onChange={(ev) => alMover(c.id, ev.target.value as Etapa)}>

@@ -6,6 +6,7 @@ import { Icono } from "../components/icons";
 import { METRICAS_META, ritmoMeta, enviarMeta, type Meta, type MetricaMeta } from "../lib/metas";
 import { enviarIdea } from "../lib/ideas";
 import { useVentasLocales, type VentaManual } from "../lib/ventas";
+import { useClientes } from "../lib/clientes";
 import { Pipeline } from "../components/ventas/Pipeline";
 import { Utm } from "../components/ventas/Utm";
 import { VentaManualForm } from "../components/ventas/VentaManualForm";
@@ -31,6 +32,7 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
   const n = d.negocio;
   const [mesSel, setMesSel] = useState<string | null>(null);
   const ventasLocales = useVentasLocales();
+  const clientes = useClientes(n?.clientes ?? null, jwt);
   const [form, setForm] = useState<{ abierto: boolean; inicial: VentaManual | null }>({ abierto: false, inicial: null });
 
   const abrirForm = (inicial: VentaManual | null = null) => setForm({ abierto: true, inicial });
@@ -92,6 +94,8 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
         mes={{ inicio: mes.inicio, fin: mes.fin, nombre: nombreMes(mes.inicio) }}
         ventas={ventasLocales.ventas}
         etapas={ventasLocales.etapas}
+        clientes={clientes}
+        editable={!!jwt}
         alMover={ventasLocales.mover}
         alRegistrar={() => abrirForm()}
         alEditar={(v) => abrirForm(v)}

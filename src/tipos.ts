@@ -178,6 +178,32 @@ export interface PeriodoNegocio {
   roas_anuncio: Numerico;
 }
 
+export type FormaPago = "mercado_pago" | "transferencia" | "tarjeta" | "efectivo" | "otro";
+export type TipoNota = "nota" | "llamada" | "objecion" | "pago";
+
+/** Lo que el sheet y GHL no guardan de un cliente: el detalle del cierre. */
+export interface FichaCliente {
+  clave: string;
+  nombre: string;
+  plan: string | null;
+  fecha_cierre: string | null;
+  forma_pago: FormaPago | null;
+  cuotas: number | null;
+  pagado_usd: number | null;
+  proximo_paso: string | null;
+  proximo_fecha: string | null;
+  actualizado_en: string;
+}
+
+export interface NotaCliente {
+  id: string;
+  clave: string;
+  tipo: TipoNota;
+  texto: string;
+  autor: string | null;
+  creado_en: string;
+}
+
 export interface CoberturaFuente { desde: string; hasta: string; cargado_en: string; nota: string | null }
 
 /** Pieza propia a la que el setter atribuyo una venta pegando su link. */
@@ -217,6 +243,8 @@ export interface Negocio {
   fuente_llamadas: { nombre: string; n: number }[];
   /** null = falta la migracion 0015; [] = no hay metas cargadas. */
   metas: { mes: string; metrica: "ingresos_usd" | "ventas" | "agendas" | "asistieron" | "conversaciones"; objetivo: number }[] | null;
+  /** null = falta la migracion 0019. */
+  clientes: { fichas: FichaCliente[]; notas: NotaCliente[] } | null;
   atribucion: AtribucionVentas;
   conciliacion: {
     prospecto: string; ghl_etapa: string | null; ghl_fecha: string | null; ghl_valor: Numerico; ghl_moneda: "CLP" | "USD" | null; ghl_valor_usd: Numerico;
