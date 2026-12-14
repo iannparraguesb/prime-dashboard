@@ -4,6 +4,7 @@
  *   POST /api/registro        <- { email, clave, codigo }   publico, con cuota por IP
  *   GET  /api/invitaciones    -> { filas }                  admin; codigo, cuenta e Instagram de cada uno
  *   POST /api/invitaciones    <- { nota }  -> { codigo }    admin; el codigo se muestra una sola vez
+ *   POST /api/invitaciones    <- { notas: [...] } -> { invitaciones }   admin; hasta 50, todos o ninguno
  *   DELETE /api/invitaciones  <- { id }                     admin; revoca si no se uso
  *
  * Reglas:
@@ -20,6 +21,7 @@ import { HttpError, json, readBody, textField, uuid } from "./security.mjs";
 const ALFABETO = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const LARGO = 10; // 50 bits
 const VIGENCIA_DIAS = 14;
+const TOPE_LOTE = 50; // el mismo tope que crear_invitaciones_alumnos (0021)
 const CODIGO_INVALIDO = "El código no es válido, venció o ya se usó. Pídele uno nuevo al equipo de Prime Club.";
 
 export function generarCodigo() {
@@ -32,7 +34,7 @@ export function generarCodigo() {
  *  digitos. Devuelve null si no es un codigo posible. */
 export function normalizarCodigo(entrada) {
   if (typeof entrada !== "string" || entrada.length > 40) return null;
-  const c = entrada.toUpperCase().replace(/[\s-]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
+  const c = entrada.toUpperCase().replace(/[^0-9A-Z]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
   return c.length === LARGO && [...c].every((x) => ALFABETO.includes(x)) ? c : null;
 }
 
@@ -63,11 +65,32 @@ async function llamar(c, ruta, { metodo = "POST", cuerpo, jwt = null, servicio =
   return { ok: r.ok, estado: r.status, datos, texto };
 }
 
+// Si la base pudo guardar los codigos pero la respuesta no llego (timeout, conexion
+// cortada), existen y nadie los conoce: hay que mandar a revisar, no a reintentar (NCE-003).
+const REVISAR = "No sabemos si se crearon los códigos. Revisa la tabla «Códigos creados»: si aparecen estos nombres como Pendiente, revócalos antes de reintentar.";
+async function crearSinPerder(c, ruta, opciones) {
+  try {
+    return await llamar(c, ruta, opciones);
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw new HttpError(504, REVISAR);
+  }
+}
+
 function falla(r, mensaje = "No se pudo completar la acción. Inténtalo de nuevo.") {
   if (r.texto.includes("sin_permiso") || r.estado === 401 || r.estado === 403) throw new HttpError(403, "No tienes permiso para esta acción.");
   if (r.texto.includes("PGRST202") || r.texto.includes("PGRST205") || r.texto.includes("42883")) {
     throw new HttpError(503, "Esta función necesita completar la configuración de la base de datos.");
   }
+  // Validaciones de la base (0016/0021). El servidor valida antes, pero si los topes de
+  // JS y SQL se desalinean, "inténtalo de nuevo" seria un reintento que nunca funciona.
+  if (r.texto.includes("lote_invalido")) throw new HttpError(400, "La lista no es válida: revisa que tenga entre 1 y 50 nombres.");
+  // El hash y la vigencia los pone el servidor: si la base los rechaza, es un desajuste de
+  // configuracion, no algo que el admin pueda corregir reintentando.
+  if (/codigo_invalido|vigencia_invalida/.test(r.texto)) {
+    throw new HttpError(500, "El servidor y la base de datos no están alineados. Avísale a quien mantiene el panel.");
+  }
+  if (r.texto.includes("23505")) throw new HttpError(409, "Uno de los códigos chocó con uno existente. Inténtalo de nuevo.");
   throw new HttpError(502, mensaje);
 }
 
@@ -121,11 +144,42 @@ export async function rutaInvitaciones(req, res, user, env) {
     if (!r.ok) falla(r);
     return json(res, { filas: r.datos ?? [] });
   }
-  const b = await readBody(req);
+  // 50 nombres x 120 caracteres con tildes o emoji (hasta 4 bytes) pasan los 16 KB por defecto.
+  const b = await readBody(req, 65536);
+  if (req.method === "POST" && b.notas !== undefined && b.nota !== undefined) {
+    throw new HttpError(400, "Envía un alumno (nota) o una lista (notas), no los dos.");
+  }
+  if (req.method === "POST" && b.notas !== undefined) {
+    // Varios alumnos de una vez (migracion 0021): o se crean todos los codigos o ninguno.
+    if (!Array.isArray(b.notas) || b.notas.length < 1 || b.notas.length > TOPE_LOTE) {
+      throw new HttpError(400, `Escribe entre 1 y ${TOPE_LOTE} alumnos por vez.`);
+    }
+    const notas = b.notas.map((n) => textField(n, "Nombre del alumno", 120));
+    // Por hash y no por nombre: dos alumnos pueden llamarse igual.
+    const porHash = new Map();
+    for (const nota of notas) {
+      let codigo, hash;
+      do { codigo = generarCodigo(); hash = hashCodigo(normalizarCodigo(codigo)); } while (porHash.has(hash));
+      porHash.set(hash, { nota, codigo });
+    }
+    const r = await crearSinPerder(c, "/rest/v1/rpc/crear_invitaciones_alumnos", {
+      cuerpo: { p_hashes: [...porHash.keys()], p_notas: notas, p_dias: VIGENCIA_DIAS }, jwt: user.jwt,
+    });
+    if (!r.ok) falla(r, "No se pudieron crear los códigos. Inténtalo de nuevo.");
+    const creadas = new Map((Array.isArray(r.datos) ? r.datos : []).map((f) => [f.codigo_hash, f]));
+    // Un codigo sin su fila en la base no sirve: mejor avisar que entregarlo.
+    if (creadas.size !== porHash.size || [...porHash.keys()].some((h) => !creadas.has(h))) {
+      throw new HttpError(502, REVISAR);
+    }
+    const invitaciones = [...porHash].map(([hash, x]) => ({
+      nota: x.nota, codigo: x.codigo, id: creadas.get(hash).id ?? null, expira_en: creadas.get(hash).expira_en ?? null,
+    }));
+    return json(res, { ok: true, invitaciones }, 201);
+  }
   if (req.method === "POST") {
     const nota = textField(b.nota, "Nombre del alumno", 120);
     const codigo = generarCodigo();
-    const r = await llamar(c, "/rest/v1/rpc/crear_invitacion_alumno", {
+    const r = await crearSinPerder(c, "/rest/v1/rpc/crear_invitacion_alumno", {
       cuerpo: { p_hash: hashCodigo(normalizarCodigo(codigo)), p_nota: nota, p_dias: VIGENCIA_DIAS }, jwt: user.jwt,
     });
     if (!r.ok) falla(r, "No se pudo crear el código. Inténtalo de nuevo.");

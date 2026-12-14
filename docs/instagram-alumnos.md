@@ -23,7 +23,7 @@ En vez de agregar `workspace_id` a todas las tablas, el aislamiento se resuelve 
 | Migración | `supabase/migrations/0013_alumnos_instagram.sql` |
 | OAuth (state de un uso, token en Vault) | `backend/instagram.mjs` |
 | Pantalla "Mi Instagram" y regreso | `src/views/Instagram.tsx`, ruta `/conectar/instagram` |
-| Sincronización por alumno (cada hora) | `ingesta/tools/ig_alumnos.py`, paso en `sync-instagram.yml` |
+| Sincronización por alumno (programada cada hora; ver "Volumen") | `ingesta/tools/ig_alumnos.py`, paso en `sync-instagram.yml` |
 | Pruebas | `pruebas/alumnos-db.test.mjs` (13, PGlite), `pruebas/instagram.test.mjs` (9) |
 
 Variables de Vercel (solo Production, nunca `VITE_`): `IG_APP_ID`, `IG_APP_SECRET`,
@@ -83,6 +83,9 @@ cuenta" en vez de dejarlo escribir. El análisis inmediato necesita `GH_WORKFLOW
 
 ## Piloto con alumnos testers (app de Meta en modo desarrollo)
 
+> El procedimiento paso a paso para el equipo (formulario, mensajes, calendario por camada, problemas
+> frecuentes) está en `docs/onboarding-alumnos.md`. Esta sección queda como referencia técnica.
+
 Mientras la app no pase App Review, solo pueden conectar las cuentas de Instagram que tengan un rol en la app.
 
 1. **Vercel → Settings → Environment Variables → Production**: `SUPABASE_SERVICE_KEY`, `IG_APP_ID`,
@@ -92,12 +95,63 @@ Mientras la app no pase App Review, solo pueden conectar las cuentas de Instagra
    el *Instagram app ID* y el *Instagram app secret* (no son el ID y el secreto de la app de Facebook).
 3. **Meta → App roles → Roles → Instagram Testers**: agregar el @ de cada alumno.
 4. Cada alumno acepta en Instagram: **Configuración → Apps y sitios web → Invitaciones de evaluador**.
-5. Crear un código por alumno en **Ajustes → Alumnos** y enviarlo **después** de los pasos 3 y 4.
+5. Crear los códigos en **Ajustes → Alumnos** y enviarlos **después** de los pasos 3 y 4. Para una camada,
+   usar **Invitar a varios**: un nombre por línea, hasta 50 por vez. Se crean todos o ninguno, y la lista de
+   códigos se puede copiar entera (se muestra una sola vez, igual que el código individual).
 6. Seguir el avance en la misma tabla: Código usado → Cuenta → Instagram conectado → "sincronizado hace X".
-   La primera sincronización llega en menos de una hora (`ig_alumnos.py`, cada hora en GitHub Actions).
+   La tabla muestra los últimos 1.000 códigos (antes, 200). La primera sincronización llega con la próxima
+   corrida de `ig_alumnos.py`; ver "Volumen" abajo para cuánto tarda en la práctica.
 
 Pendiente antes de abrir a todos: App Review de Meta, política de privacidad y callback de borrado de datos,
 miniaturas en bucket privado (A-04), re-auditoría con dos alumnos reales.
+
+## Volumen: qué escala solo y qué no (2026-12-11)
+
+Migraciones `0020_sincronizacion_por_lotes.sql`, `0021_invitaciones_en_lote.sql` y
+`0022_pieza_cuenta_inmutable.sql`. Son aditivas y se pueden aplicar antes o después de desplegar el código.
+Se aplican en orden. La 0022 es un arreglo de seguridad: conviene aplicarla primero (ver más abajo).
+
+**Resuelto en el código:**
+
+- **Cola de sincronización con orden fijo.** `conexiones_para_sincronizar(p_limite)` entrega primero a quien
+  lleva más tiempo sin **intentarse** (`ultimo_intento_en`). Los alumnos nuevos entran antes que todos.
+  `ig_alumnos.py` marca el intento **antes** de sincronizar a cada alumno (`marcar_intento_sincronizacion`).
+  Así, si GitHub mata el job a mitad de un alumno, o si el alumno falla, ese alumno pasa al final y no le
+  quita el turno al resto.
+- **Presupuesto de tiempo por corrida.** `ig_alumnos.py` deja de empezar alumnos nuevos a los 15 minutos
+  (`--presupuesto-min`), contados desde el **inicio del job** (`SYNC_INICIO_EPOCH`, que exporta el
+  workflow), porque el timeout de 20 minutos es del job entero e incluye los pasos de Leo. Los que no
+  alcanzan quedan primeros en la corrida siguiente. `--maximo N` acota cuántos procesa cada corrida. Hoy cada
+  alumno tarda de 10 a 30 segundos, así que caben unos 30 a 80 por corrida, según cuánto tarden los pasos de
+  Leo. Un alumno que se cuelga en una petición a Meta todavía puede pasarse del margen: lo corta GitHub y ese
+  alumno queda al final de la cola.
+- **Seguimiento.** `pipeline_alumnos` muestra hasta 1.000 códigos y acota antes de cruzar con las cuentas.
+  Con 3.000 filas pasa de 908 ms a 74 ms.
+- **Espía ya no expone métricas de cuentas propias (0022).** Si un alumno agregaba a @leo o a otro alumno
+  como competidor, la ingesta de competencia se quedaba con sus publicaciones y el alumno podía leer sus
+  métricas privadas (o, si producción tiene el `username unique` de 0001, se caía la corrida de competencia).
+  Ahora hay tres capas:
+  - `ig_competencia.py` no analiza cuentas propias y le muestra al alumno "Esta cuenta es de Prime Club";
+  - la base impide que una publicación propia pase a `externa:`;
+  - Espía solo muestra filas sin métricas privadas.
+
+  La migración devuelve a su dueño las publicaciones que ya se habían cruzado, y `cuenta.username` pasa a
+  ser único por tipo.
+- **Logs sin datos de alumnos.** El repo es público, así que los logs de Actions también. `ig_alumnos.py` ya
+  no imprime el @, la demografía ni los errores crudos de ningún alumno.
+- **Consultas por cuenta.** Las métricas de historias y los pilares se piden solo para la cuenta que se está
+  viendo (antes se pedían para todas las cuentas visibles y, con muchas, chocaban con el tope de filas). Hay
+  un índice nuevo `historia (cuenta_id, publicado_en)`.
+
+**Fuera del código (lo deciden Iann/Leo):**
+
+- **Meta.** Mientras la app no pase App Review, cada alumno se agrega a mano como Instagram Tester (paso 3)
+  y tiene que aceptar (paso 4). Ese es el techo real del piloto. El límite de testers por app lo define Meta,
+  así que conviene revisarlo en el dashboard de la app antes de invitar una camada grande.
+- **Frecuencia real del cron.** `sync-instagram.yml` dice "cada hora", pero GitHub no garantiza los horarios
+  programados. En 100 corridas (2026-11-06 → 2026-12-11) la separación mediana fue de **8,2 h** y la máxima de
+  26 h. Si hace falta frescura de verdad, hay que dispararlo desde afuera (por ejemplo, un cron de Vercel o de
+  un servicio externo que llame a `workflow_dispatch` con un token), en vez de depender del `schedule`.
 
 ## Objetivo
 

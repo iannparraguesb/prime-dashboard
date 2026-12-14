@@ -77,7 +77,8 @@ def rest(recurso, cuerpo=None, metodo="GET", prefer=None):
             b = r.read()
             return json.loads(b) if b.strip() else {}
     except urllib.error.HTTPError as e:
-        raise SystemExit(f"Supabase {recurso} {e.code}: {e.read().decode()[:300]}")
+        # Solo el recurso y el codigo: el cuerpo puede traer datos de una cuenta propia (NCE-046).
+        raise SystemExit(f"Supabase {recurso.split('?')[0]} {e.code}")
 
 
 def descubrir(username, n=50):
@@ -190,24 +191,30 @@ def main():
         return datetime.datetime.now().isoformat(timespec="seconds")
 
     print(f"{len(grupos)} cuenta(s) por analizar, en {len(vigiladas)} lista(s)\n")
-    ok = fallos = 0
-
-    for u, filas in grupos.items():
+    def analizar_una(u, filas, etiqueta):
+        """True si quedo lista, False si fallo, None si se omitio. En los logs va la
+        etiqueta, nunca @usuario: el repo es publico y los logs de Actions tambien
+        (NCE-046), y un @ junto a "cuenta de Prime Club" delataria a un alumno."""
+        # Una cuenta propia (Leo o un alumno) no se analiza como competidor: su
+        # username choca con la cuenta propia y sus publicaciones son privadas (NCE-045).
+        if rest(f"cuenta?select=id&username=eq.{urllib.parse.quote(u)}&id=not.like.externa:*"):
+            marcar(filas, lambda v: {"estado": "error", "analizada_en": ahora(),
+                                     "ultimo_error": "Esta cuenta es de Prime Club: no se analiza en Espía."})
+            print(f"  · {etiqueta}: es una cuenta de Prime Club, se omite")
+            return None
         if u in frescas:
             nombre = (rest(f"cuenta?select=nombre&id=eq.{urllib.parse.quote(f'externa:{u}')}") or [{}])[0].get("nombre")
             marcar(filas, lambda v: {"estado": "listo", "ultimo_error": None,
                                      "nombre": v.get("nombre") or nombre, "analizada_en": ahora()})
-            ok += 1
-            print(f"  ✅ @{u}: ya se leyo hoy, se usan esos datos")
-            continue
+            print(f"  ✅ {etiqueta}: ya se leyo hoy, se usan esos datos")
+            return True
 
         marcar(filas, lambda v: {"estado": "analizando"})
         datos, err = descubrir(u)
         if err:
-            fallos += 1
             marcar(filas, lambda v: {"estado": "error", "ultimo_error": err, "analizada_en": ahora()})
-            print(f"  ✗ @{u}: {err[:110]}")
-            continue
+            print(f"  ✗ {etiqueta}: {err[:110]}")
+            return False
 
         cid = f"externa:{u}"
         rest("cuenta?on_conflict=id",
@@ -215,6 +222,17 @@ def main():
              "POST", "resolution=merge-duplicates,return=minimal")
 
         medias = (datos.get("media") or {}).get("data", [])
+        # Si un alumno vigila a @leo o a otro alumno, business_discovery devuelve
+        # publicaciones que ya son de una cuenta propia (mismo post_id). Escribirlas
+        # como 'externa:' le abria al alumno sus metricas privadas (NCE-045). La base
+        # lo rechaza (trigger de 0022); aca se omiten para que el job no falle.
+        ids = [m["id"] for m in medias if m.get("id")]
+        propias = {f["post_id"] for f in rest(
+            "pieza?select=post_id&cuenta_id=not.like.externa:*"
+            f"&post_id=in.({','.join(urllib.parse.quote(i) for i in ids)})")} if ids else set()
+        if propias:
+            print(f"  · {len(propias)} publicaciones son de una cuenta de Prime Club: se omiten")
+        medias = [m for m in medias if m.get("id") not in propias]
         piezas, metricas = [], []
         for m in medias:
             ts = m.get("timestamp")
@@ -253,9 +271,27 @@ def main():
         marcar(filas, lambda v: {"estado": "listo", "ultimo_error": None,
                                  "nombre": v.get("nombre") or datos.get("name"),
                                  "analizada_en": ahora()})
-        ok += 1
-        print(f"  ✅ @{u}: {datos.get('followers_count'):,} seguidores · "
+        print(f"  ✅ {etiqueta}: {datos.get('followers_count'):,} seguidores · "
               f"{len(piezas)} piezas guardadas")
+        return True
+
+    ok = fallos = 0
+    for i, (u, filas) in enumerate(grupos.items(), 1):
+        etiqueta = f"cuenta {i}/{len(grupos)}"
+        try:
+            resultado = analizar_una(u, filas, etiqueta)
+        except (Exception, SystemExit) as e:  # noqa: BLE001  una cuenta no corta la corrida de las demas
+            resultado = False
+            print(f"  ✗ {etiqueta}: {type(e).__name__}", file=sys.stderr)
+            try:
+                marcar(filas, lambda v: {"estado": "error", "analizada_en": ahora(),
+                                         "ultimo_error": "No pudimos analizar esta cuenta. Lo reintentamos en la próxima actualización."})
+            except (Exception, SystemExit):  # noqa: BLE001
+                pass
+        if resultado:
+            ok += 1
+        elif resultado is False:
+            fallos += 1
 
     print(f"\n{ok} analizadas · {fallos} con error")
     if ok:

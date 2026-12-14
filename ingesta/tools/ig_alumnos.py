@@ -21,9 +21,12 @@ Los tokens salen de Vault via RPC con service_role y nunca se imprimen.
 import argparse
 import datetime as dt
 import json
+import os
 import pathlib
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -120,13 +123,14 @@ def sincronizar(con, limite, fecha):
         sb.upsert("audiencia_snapshot", aud, "cuenta_id,fecha_snapshot,corte,clave")
     # Un desglose vacio no siempre es "menos de 100 seguidores": que quede en el log lo que dijo Meta.
     for corte, motivo in (audiencia.get("errores") or {}).items():
-        print(f"  ! @{cuenta.get('username')}: audiencia {corte} sin datos ({motivo[:160]})", file=sys.stderr)
+        print(f"  ! {etiqueta(con)}: audiencia {corte} sin datos ({str(motivo)[:80]})", file=sys.stderr)
     if not aud and not audiencia.get("errores"):
         # Solo `data`: los enlaces de `paging` llevan el token del alumno.
         muestra = ig.api(f"{cid}/insights", metric="follower_demographics", period="lifetime",
                          metric_type="total_value", breakdown="country", timeframe="this_month")
-        print(f"  ! @{cuenta.get('username')}: Meta respondio la audiencia sin desglose: "
-              f"{json.dumps(muestra.get('data'))[:400]}", file=sys.stderr)
+        # Solo la forma de la respuesta, nunca los valores: el log es publico.
+        print(f"  ! {etiqueta(con)}: Meta respondio la audiencia sin desglose "
+              f"({len(muestra.get('data') or [])} series)", file=sys.stderr)
 
     # Miniaturas: las URLs de Instagram caducan; se copian al bucket las que falten.
     por_id = {p["id"]: p for p in piezas}
@@ -143,19 +147,76 @@ def sincronizar(con, limite, fecha):
 
     rpc("registrar_sincronizacion", {"p_conexion": con["conexion_id"], "p_ok": True,
                                      "p_token": nuevo_token, "p_expira": nueva_expira})
-    print(f"  @{cuenta.get('username')}: {len(pz)} publicaciones · {len(identidad)} historias · "
+    print(f"  {etiqueta(con)}: {len(pz)} publicaciones · {len(identidad)} historias · "
           f"{len(aud)} filas de audiencia · {guardadas} miniaturas{' · token renovado' if nuevo_token else ''}")
+
+
+def etiqueta(con):
+    """Como se nombra a un alumno en los logs. El repo es PUBLICO y los logs de
+    GitHub Actions tambien: nada de @usuario, demografia ni cuerpos de respuesta.
+    El prefijo del ID de conexion basta para buscarlo en Supabase."""
+    return f"alumno {str(con.get('conexion_id') or '?')[:8]}"
+
+
+REINTENTO = "No pudimos actualizar tus datos. Lo reintentamos en la próxima actualización."
+
+
+def positivo(tipo):
+    """argparse: rechaza 0 y negativos. `--maximo 0` procesaba a TODOS (0 es falso en
+    Python) y `--maximo -1` reventaba en Postgres con "LIMIT must not be negative"."""
+    def validar(texto):
+        valor = tipo(texto)
+        if valor <= 0:
+            raise argparse.ArgumentTypeError(f"tiene que ser mayor que 0 (recibido: {texto})")
+        return valor
+    return validar
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--piezas", type=int, default=30)
+    ap.add_argument("--maximo", type=positivo(int), default=None,
+                    help="cuantos alumnos sincronizar en esta corrida (default: todos los pendientes). "
+                         "Los que no entran quedan primeros en la siguiente corrida: el orden es "
+                         "por quien lleva mas tiempo sin intentarse, no alfabetico ni por ID.")
+    ap.add_argument("--presupuesto-min", type=positivo(float), default=15,
+                    help="deja de EMPEZAR alumnos nuevos despues de este tiempo, para no chocar con "
+                         "el timeout del job (20 min en sync-instagram.yml). Un alumno ya en curso "
+                         "no se corta a la mitad; el siguiente queda para la proxima corrida, no perdido.")
     a = ap.parse_args()
     fecha = dt.date.today().isoformat()
-    conexiones = rpc("conexiones_para_sincronizar") or []
-    print(f"{len(conexiones)} alumnos conectados")
+    # p_limite solo viaja si se pide: la llamada sin argumentos funciona tambien
+    # contra la funcion anterior a la migracion 0020 (que no tiene ese parametro).
+    conexiones = rpc("conexiones_para_sincronizar", {"p_limite": a.maximo} if a.maximo is not None else {}) or []
+    # El timeout de 20 min es de TODO el job, y los pasos de Leo corren antes. Si el
+    # workflow exporta SYNC_INICIO_EPOCH, el presupuesto se cuenta desde ahi.
+    inicio = float(os.environ.get("SYNC_INICIO_EPOCH") or time.time())
+    plazo = inicio + a.presupuesto_min * 60
+    marcar_intento = True
+    print(f"{len(conexiones)} alumnos en cola" + (f" (--maximo {a.maximo})" if a.maximo is not None else ""))
     fallos = 0
-    for con in conexiones:
+    pendientes = 0
+    for i, con in enumerate(conexiones):
+        if time.time() > plazo:
+            pendientes = len(conexiones) - i
+            print(f"  presupuesto de {a.presupuesto_min} min agotado: {pendientes} alumnos quedan "
+                  "para la proxima corrida (entran primero: son los que llevan mas tiempo esperando)")
+            break
+        if marcar_intento:
+            # ANTES de sincronizar: si GitHub mata el job a mitad de este alumno, igual
+            # queda al final de la cola y no bloquea a los demas (migracion 0020).
+            try:
+                rpc("marcar_intento_sincronizacion", {"p_conexion": con["conexion_id"]})
+            except urllib.error.HTTPError as e:
+                # Solo "la funcion no existe" (0020 sin aplicar) apaga la marca para el resto;
+                # una falla pasajera omite la marca de este alumno y nada mas.
+                if e.code == 404:
+                    marcar_intento = False
+                    print("  (sin marcar_intento_sincronizacion: falta aplicar la migracion 0020)", file=sys.stderr)
+                else:
+                    print(f"  ! {etiqueta(con)}: no se pudo marcar el intento (HTTP {e.code})", file=sys.stderr)
+            except Exception as e:  # noqa: BLE001  red caida o timeout: se sigue igual
+                print(f"  ! {etiqueta(con)}: no se pudo marcar el intento ({type(e).__name__})", file=sys.stderr)
         try:
             # La primera vez trae mas historia para que el panel no arranque vacio.
             primera = sb.contar(f"pieza?cuenta_id=eq.{urllib.parse.quote(con['instagram_user_id'])}") == 0
@@ -163,24 +224,26 @@ def main():
         except ig.ApiError as e:
             fallos += 1
             publico = ("Tu conexión venció. Vuelve a conectar Instagram." if e.token_muerto
-                       else "No pudimos actualizar tus datos. Lo reintentamos en una hora.")
-            print(f"  ! @{con.get('username')}: {publico} (code {e.code})", file=sys.stderr)
+                       else REINTENTO)
+            print(f"  ! {etiqueta(con)}: {publico} (code {e.code})", file=sys.stderr)
             try:
                 rpc("registrar_sincronizacion", {"p_conexion": con["conexion_id"], "p_ok": False, "p_error": publico})
             except Exception:
-                print(f"  ! @{con.get('username')}: no se pudo registrar el fallo en Supabase", file=sys.stderr)
+                print(f"  ! {etiqueta(con)}: no se pudo registrar el fallo en Supabase", file=sys.stderr)
         except Exception as e:  # noqa: BLE001  un alumno no frena a los demas
             fallos += 1
-            print(f"  ! @{con.get('username')}: {type(e).__name__}: {e}", file=sys.stderr)
+            # Sin str(e): un error HTTP de Supabase o Meta puede traer datos del alumno.
+            print(f"  ! {etiqueta(con)}: {type(e).__name__} {getattr(e, 'code', '')}".rstrip(), file=sys.stderr)
             try:
                 rpc("registrar_sincronizacion", {"p_conexion": con["conexion_id"], "p_ok": False,
-                                                 "p_error": "No pudimos actualizar tus datos. Lo reintentamos en una hora."})
+                                                 "p_error": REINTENTO})
             except Exception:
-                print(f"  ! @{con.get('username')}: no se pudo registrar el fallo en Supabase", file=sys.stderr)
+                print(f"  ! {etiqueta(con)}: no se pudo registrar el fallo en Supabase", file=sys.stderr)
         finally:
             ig.TOKEN = None
     if fallos:
-        sys.exit(f"{fallos} de {len(conexiones)} alumnos con error")
+        sys.exit(f"{fallos} de {len(conexiones) - pendientes} alumnos con error" +
+                  (f" ({pendientes} sin intentar por presupuesto)" if pendientes else ""))
 
 
 if __name__ == "__main__":

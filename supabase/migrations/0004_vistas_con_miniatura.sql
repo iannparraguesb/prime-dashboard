@@ -1,3 +1,5 @@
+-- REEMPLAZADA en parte por 0013: v_pilar_rendimiento y v_efecto_palabra_clave con cuenta_id. NO volver a aplicar este archivo sobre una base
+-- que ya tiene 0013 (lo deja en un estado anterior o roto; evaluacion de base de datos 2026-12-12).
 -- `thumb_path` se agrego a `pieza` en la migracion 0003, despues de que las
 -- vistas existieran, asi que la columna no llegaba al panel.
 --

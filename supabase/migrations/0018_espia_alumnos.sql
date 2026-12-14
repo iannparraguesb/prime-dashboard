@@ -1,3 +1,5 @@
+-- REEMPLAZADA en parte por 0022: la policy alumno_espia de pieza_metrica. Si se vuelve a aplicar este
+-- archivo, hay que volver a aplicar 0022 despues (si no, Espia vuelve a mostrar filas con metricas privadas).
 -- Espia para alumnos: cada alumno elige sus propios competidores.
 -- Aditiva e idempotente. Requiere 0008 y 0013.
 --

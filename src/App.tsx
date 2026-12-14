@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useApi } from "./hooks/useApi";
 import { useYo } from "./hooks/useYo";
 import { useTema } from "./hooks/useTema";
@@ -20,6 +20,7 @@ const Negocio = lazy(() => import("./views/Negocio").then(m => ({ default: m.Neg
 const Alumnos = lazy(() => import("./views/Alumnos").then(m => ({ default: m.Alumnos })));
 const Mesa = lazy(() => import("./views/Mesa").then(m => ({ default: m.Mesa })));
 import type { Analisis, Rol } from "./tipos";
+import { puedeSalir } from "./lib/salida";
 
 type Seccion = "resumen" | "calendario" | "piezas" | "palabra-clave" | "historias" | "competencia" | "audiencia" | "anuncios" | "mesa" | "negocio" | "instagram" | "alumnos";
 
@@ -64,8 +65,16 @@ export default function App() {
     const value = window.location.hash.slice(1);
     return SECCIONES.some(s=>s.id===value) ? value as Seccion : "resumen";
   });
+  // "Atras" del navegador cambia el hash sin pasar por elegir(): tambien pregunta (NCE-060).
+  const seccionActual = useRef(seccion);
+  seccionActual.current = seccion;
   useEffect(() => {
-    const navegar = () => { const id=window.location.hash.slice(1); if(SECCIONES.some(s=>s.id===id))setSeccion(id as Seccion); };
+    const navegar = () => {
+      const id = window.location.hash.slice(1);
+      if (!SECCIONES.some((s) => s.id === id) || id === seccionActual.current) return;
+      if (!puedeSalir()) { window.history.replaceState(null, "", `#${seccionActual.current}`); return; }
+      setSeccion(id as Seccion);
+    };
     window.addEventListener('hashchange',navegar);return ()=>window.removeEventListener('hashchange',navegar);
   }, []);
   const { yo, error: errorYo, recargar: recargarYo } = useYo(jwt);
@@ -80,7 +89,7 @@ export default function App() {
   // Estas vistas no leen /api/analisis: cada una trae lo suyo.
   const sinAnalisis = vista === "instagram" || vista === "alumnos";
   const estado = useApi<Analisis>(`/api/analisis?seccion=${vista}`, yo && !sinAnalisis ? jwt : null);
-  const elegir = (id: Seccion) => { setSeccion(id); window.history.replaceState(null,"",`#${id}`); window.scrollTo({ top: 0 }); };
+  const elegir = (id: Seccion, yaConfirmado = false) => { if (!yaConfirmado && id !== seccion && !puedeSalir()) return; setSeccion(id); window.history.replaceState(null,"",`#${id}`); window.scrollTo({ top: 0 }); };
 
   // Puerta de entrada. `cargando` sin sesion es el arranque: preguntarle a
   // Supabase si ya hay una. Sin esta espera, el login parpadea en cada recarga.
@@ -89,9 +98,11 @@ export default function App() {
   }
   if (!s.sesion) return <Login s={s} />;
   if (window.location.pathname === "/conectar/instagram") {
+    // eval-ok: ui-salida-protegida pantalla de regreso de Instagram: todavia no hay ninguna vista montada que pueda perder algo
     return <RegresoInstagram jwt={jwt} alTerminar={() => { window.history.replaceState(null, "", "/#instagram"); setSeccion("instagram"); recargarYo(); }} />;
   }
   if (errorYo) {
+    // eval-ok: ui-salida-protegida pantalla de error: reemplaza a toda la app, ninguna vista con codigos esta montada
     return <div className="login"><div className="card login-caja" data-tipo="error"><p>{errorYo}</p><button className="btn" onClick={recargarYo}>Reintentar</button><button className="btn" onClick={() => void s.salir()}>Salir</button></div></div>;
   }
   if (!yo) return <div className="login"><div className="esq" style={{ width: 360, height: 300 }} /></div>;
@@ -144,7 +155,7 @@ export default function App() {
           {!esAlumno ? (
             <div className="rol-ops" role="group" aria-label="Punto de vista">
               {ROLES.map((r) => (
-                <button key={r.id} aria-pressed={rol === r.id} onClick={() => { setRol(r.id); elegir(r.entrada); }}>
+                <button key={r.id} aria-pressed={rol === r.id} onClick={() => { if (r.entrada !== seccion && !puedeSalir()) return; setRol(r.id); elegir(r.entrada, true); }}>
                   {r.texto}
                 </button>
               ))}
@@ -152,7 +163,7 @@ export default function App() {
           ) : null}
           <div className="usuario-pie">
             <span title={s.sesion.user.email ?? ""}>{s.sesion.user.email}</span>
-            <button className="salir" onClick={() => void s.salir()}>
+            <button className="salir" onClick={() => { if (puedeSalir()) void s.salir(); }}>
               <Icono nombre="salir" size={15} /> Salir
             </button>
           </div>

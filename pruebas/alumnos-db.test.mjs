@@ -13,6 +13,7 @@ import { PGlite } from '@electric-sql/pglite';
 const leer = (m) => readFile(new URL(`../supabase/migrations/${m}`, import.meta.url), 'utf8');
 const BASE = (await Promise.all(['0008_multiusuario_instagram.sql', '0009_endurecer_permisos_multiusuario.sql'].map(leer))).join('\n');
 const M0013 = await leer('0013_alumnos_instagram.sql');
+const M0020 = await leer('0020_sincronizacion_por_lotes.sql');
 
 const SHIM = `
   create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
@@ -45,7 +46,7 @@ const SHIM = `
   create table public.pieza (post_id text primary key, cuenta_id text, pide_palabra_clave boolean);
   create table public.pieza_metrica (post_id text, fecha_snapshot date, alcance int, guardados int);
   create table public.pieza_pilar (post_id text, pilar text);
-  create table public.historia (historia_id text primary key, cuenta_id text);
+  create table public.historia (historia_id text primary key, cuenta_id text, publicado_en timestamptz);
   create table public.historia_metrica (historia_id text, alcance int);
   create table public.audiencia_snapshot (cuenta_id text, corte text, valor int);
   create table public.config (clave text primary key, valor text);
@@ -77,6 +78,7 @@ const db = new PGlite();
 await db.exec(SHIM);
 await db.exec(BASE);
 await db.exec(M0013);
+await db.exec(M0020);
 await db.exec(`
   insert into auth.users (id, email) values ('${U.leo}','leo@x'),('${U.alumnaA}','ana@x'),('${U.alumnoB}','beto@x'),('${U.nuevo}','nuevo@x');
   insert into public.usuario values ('${U.leo}', 'admin');
@@ -113,6 +115,18 @@ const falla = (p, patron) => assert.rejects(p, patron);
 
 test('0013 se aplica dos veces sin error', async () => {
   await db.exec(M0013);
+  // 0013 recrea la funcion de cero argumentos; 0020 la reemplaza otra vez.
+  await db.exec(M0020);
+});
+
+test('0020 se aplica dos veces y deja una sola funcion, solo para service_role', async () => {
+  await db.exec(M0020);
+  const firmas = (await db.query(`select pg_get_function_identity_arguments(p.oid) as args
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'conexiones_para_sincronizar'`)).rows;
+  assert.deepEqual(firmas, [{ args: 'p_limite integer' }], 'no queda la sobrecarga vieja con sus grants');
+  await falla(como('anon', null, 'select * from public.conexiones_para_sincronizar(1)'), /permission denied/);
+  await falla(como('authenticated', U.alumnaA, 'select * from public.conexiones_para_sincronizar(1)'), /permission denied/);
 });
 
 test('la alumna A ve solo su cuenta, en todas las tablas de contenido', async () => {
@@ -237,6 +251,47 @@ test('el navegador nunca lee tokens ni la lista de conexiones a sincronizar', as
   await falla(como('authenticated', U.alumnaA, 'select * from public.conexiones_para_sincronizar()'), /permission denied/);
   await falla(como('authenticated', U.alumnaA, 'select * from vault.decrypted_secrets'), /permission denied/);
   await falla(como('authenticated', U.alumnaA, "select public.registrar_sincronizacion(gen_random_uuid(), true)"), /permission denied/);
+});
+
+test('la cola sincroniza primero a quien lleva mas tiempo sin intentarse, y p_limite la acota', async () => {
+  await db.exec('begin');
+  try {
+    await db.exec('set local role service_role');
+    await db.query(guardar(WS.A, U.alumnaA, 'ig-a', 'tok-a'));
+    await db.query(guardar(WS.B, U.alumnoB, 'ig-b', 'tok-b'));
+    const cola = async (limite = null) =>
+      (await db.query('select instagram_user_id from public.conexiones_para_sincronizar($1)', [limite])).rows.map((r) => r.instagram_user_id);
+    const id = async (ig) => (await db.query('select id from public.instagram_conexion where instagram_user_id = $1', [ig])).rows[0].id;
+    // B ya se intento hace poco; A nunca: A primero.
+    await db.query('select public.marcar_intento_sincronizacion($1)', [await id('ig-b')]);
+    assert.deepEqual(await cola(), ['ig-a', 'ig-b'], 'nunca intentado antes que intentado');
+    assert.deepEqual(await cola(1), ['ig-a'], 'p_limite recorta la cola, no cambia el orden');
+    // A se empieza a sincronizar (se marca ANTES) y GitHub mata el job: no se registra
+    // ni exito ni error. Igual pasa al final: no bloquea a B en la corrida siguiente.
+    await db.query("update public.instagram_conexion set ultimo_intento_en = now() - interval '2 hours' where instagram_user_id = 'ig-b'");
+    await db.query('select public.marcar_intento_sincronizacion($1)', [await id('ig-a')]);
+    assert.deepEqual(await cola(1), ['ig-b'], 'un alumno cortado a la mitad no le quita el turno al resto');
+    // Una conexion en error tambien sale por su ultimo intento, no queda clavada al frente.
+    // (now() es fijo dentro de la transaccion: el intento de A se corre una hora atras.)
+    await db.query("update public.instagram_conexion set ultimo_intento_en = now() - interval '1 hour' where instagram_user_id = 'ig-a'");
+    await db.query("update public.instagram_conexion set estado = 'error', ultima_sincronizacion = null where instagram_user_id = 'ig-b'");
+    await db.query('select public.marcar_intento_sincronizacion($1)', [await id('ig-b')]);
+    assert.deepEqual(await cola(1), ['ig-a'], 'una conexion rota no le quita el turno a una sana');
+  } finally {
+    await db.exec('rollback');
+  }
+});
+
+test('marcar el intento es solo de la ingesta: ni alumnos ni anon', async () => {
+  for (const rol of ['authenticated', 'anon']) {
+    await db.exec('begin');
+    try {
+      await db.exec(`set local role ${rol}`);
+      await assert.rejects(db.query("select public.marcar_intento_sincronizacion('00000000-0000-4000-8000-000000000000')"), /permission denied/);
+    } finally {
+      await db.exec('rollback');
+    }
+  }
 });
 
 test('desconectar borra el token, revoca la conexion y corta el acceso, sin tocar a B', async () => {

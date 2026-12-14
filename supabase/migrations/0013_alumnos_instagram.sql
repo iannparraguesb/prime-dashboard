@@ -1,3 +1,5 @@
+-- REEMPLAZADA en parte por 0020: conexiones_para_sincronizar(p_limite); re-aplicar 0013 crea una sobrecarga y la sincronizacion de alumnos falla con "function is not unique". NO volver a aplicar este archivo sobre una base
+-- que ya tiene 0020 (lo deja en un estado anterior o roto; evaluacion de base de datos 2026-12-12).
 -- Alumnos: conexion de Instagram (Instagram Login) y acceso a SU contenido.
 -- Aditiva e idempotente. Requiere 0008 y la extension supabase_vault.
 --

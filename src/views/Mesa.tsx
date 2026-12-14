@@ -202,7 +202,7 @@ function TarjetaIdea({ i, editable, siguiente, anterior, mover, guardarNota }: {
         <summary>{i.nota ? "Guion y notas" : "Agregar guion o notas"}</summary>
         {editable ? (
           <>
-            <textarea className="control" rows={4} maxLength={3000} value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Guion, visual, CTA…" />
+            <textarea className="control" rows={4} maxLength={3000} value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Guion, visual, CTA…" aria-label="Guion y notas" />
             <button className="btn" disabled={nota === (i.nota ?? "")} onClick={() => guardarNota(nota)}>Guardar nota</button>
           </>
         ) : <p>{i.nota}</p>}

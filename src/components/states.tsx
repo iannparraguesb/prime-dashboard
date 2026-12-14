@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Icono, type NombreIcono } from "./icons";
 import type { Estado } from "../hooks/useApi";
+import { TIEMPOS } from "../lib/tiempos";
 
 /* ==========================================================================
    Los tres estados, siempre. El ORDEN DE LAS PREGUNTAS importa y es lo que
@@ -124,8 +125,9 @@ export function Sincronizando({ detalle }: { detalle?: string }) {
         <Icono nombre="refrescar" size={20} />
       </div>
       <h3>Sincronizando tu Instagram</h3>
-      <p>Estamos trayendo tus publicaciones de Instagram por primera vez. Esto puede tomar unos minutos.</p>
+      <p>Estamos trayendo tus publicaciones de Instagram por primera vez. {TIEMPOS.primera}</p>
       {detalle ? <p>{detalle}</p> : null}
+      <p>{TIEMPOS.demora}</p>
     </div>
   );
 }
