@@ -1,0 +1,48 @@
+name: Vigía de llamadas (sheet, GHL y panel)
+# Lo dispara pg_cron desde Supabase cada 30 minutos (supabase/reloj_vigia.sql).
+# El schedule de aquí es solo respaldo: GitHub lo atrasa horas.
+# Va aparte del diario para que una falla de Instagram o Espía no tape la de ventas.
+on:
+  schedule:
+    - cron: "23 */2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ingesta-ventas
+  cancel-in-progress: false
+jobs:
+  vigilar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: America/Santiago
+    defaults:
+      run:
+        working-directory: ingesta
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ingesta
+      - name: Credenciales
+        env:
+          GHL_TOKEN: ${{ secrets.GHL_TOKEN }}
+          GHL_LOCATION_ID: ${{ secrets.GHL_LOCATION_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          umask 077
+          for v in GHL_TOKEN GHL_LOCATION_ID SUPABASE_URL SUPABASE_SERVICE_KEY; do
+            printf '%s=%s\n' "$v" "${!v}" >> .env
+          done
+          python3 -m pip install --quiet openpyxl
+      - name: Una hora después de cada llamada, ver qué pasó
+        run: python3 tools/vigia_llamadas.py --aplicar
+      - name: Llamadas del sheet que no están en el calendario
+        if: ${{ !cancelled() }}
+        # La espera deja que el buscador de GHL muestre lo recién creado: sin ella
+        # este paso podría crear la misma oportunidad otra vez.
+        run: sleep 20 && python3 tools/setter_a_ghl.py --aplicar
+      - name: Releer todo y comprobar que quedó conectado
+        if: ${{ !cancelled() }}
+        run: python3 tools/vigia_llamadas.py --verificar
