@@ -107,7 +107,7 @@ const MAX_FILAS = 10000;
 /** Trae una tabla o vista completa, paginando por Range para no depender del
  *  limite de filas que tenga configurado el proyecto. */
 async function traer(recurso, consulta = "select=*", jwt = null) {
-  const orden = { cuenta:"id", cuenta_metrica:"cuenta_id,fecha_snapshot,fuente", pieza:"post_id", pieza_metrica:"post_id,fecha_snapshot,fuente", v_pieza_ultima:"post_id", pieza_pilar:"post_id,pilar", config:"clave", v_pieza_ranking:"post_id", v_base_formato:"cuenta_id,formato", v_pilar_rendimiento:"pilar", v_efecto_palabra_clave:"pide_palabra_clave", audiencia_snapshot:"fecha_snapshot,corte,clave", historia:"historia_id", historia_metrica:"historia_id,fecha_snapshot", v_anuncio:"ad_id", v_campana:"campana,moneda", usuario:"id", negocio_gasto_diario:"fecha,campana_id", negocio_dolar:"mes", negocio_agenda:"id", negocio_lead:"id", negocio_llamada:"id", negocio_carga:"fuente", meta_mensual:"mes,metrica", cliente_ficha:"clave", cliente_nota:"creado_en.desc,id" };
+  const orden = { cuenta:"id", cuenta_metrica:"cuenta_id,fecha_snapshot,fuente", pieza:"post_id", pieza_metrica:"post_id,fecha_snapshot,fuente", v_pieza_ultima:"post_id", pieza_pilar:"post_id,pilar", config:"clave", v_pieza_ranking:"post_id", v_base_formato:"cuenta_id,formato", v_pilar_rendimiento:"pilar", v_efecto_palabra_clave:"pide_palabra_clave", audiencia_snapshot:"fecha_snapshot,corte,clave", historia:"historia_id", historia_metrica:"historia_id,fecha_snapshot", v_anuncio:"ad_id", v_campana:"campana,moneda", usuario:"id", negocio_gasto_diario:"fecha,campana_id", negocio_dolar:"mes", negocio_agenda:"id", negocio_lead:"id", negocio_llamada:"id", negocio_carga:"fuente", meta_mensual:"mes,metrica", negocio_cita:"id", cliente_ficha:"clave", cliente_nota:"creado_en.desc,id" };
   if (!consulta.includes("order=") && orden[recurso]) consulta += `&order=${orden[recurso]}`;
   const filas = [];
   for (let desde = 0; desde < MAX_FILAS; desde += PAGINA) {
@@ -1006,6 +1006,18 @@ const unicoQueCalza = (k, claves) => {
 // (comprobante del 31-10-2026). Se descuenta a todas las ventas.
 const COMISION_MERCADO_PAGO = 0.038;
 
+/** Lo que el panel muestra del vigia: que llamadas ya pasaron y nadie anoto. */
+export function resumirCitas(filas) {
+  if (!filas?.length) return null;
+  return {
+    revisada_en: filas.reduce((m, c) => (c.revisada_en > m ? c.revisada_en : m), filas[0].revisada_en),
+    proximas: filas.filter((c) => c.estado === "por_tener").length,
+    sin_resultado: filas.filter((c) => c.estado === "sin_resultado")
+      .sort((a, b) => b.inicio.localeCompare(a.inicio))
+      .map((c) => ({ id: c.id, inicio: c.inicio, nombre: c.nombre ?? null, calendario: c.calendario, motivo: c.motivo ?? null })),
+  };
+}
+
 async function construirNegocio(jwt, deCuenta) {
   const [gasto, dolar, agendas, leads, llamadas, cargas] = await Promise.all([
     traer("negocio_gasto_diario", "select=*", jwt),
@@ -1025,6 +1037,8 @@ async function construirNegocio(jwt, deCuenta) {
     traer("cliente_ficha", "select=clave,nombre,plan,fecha_cierre,forma_pago,cuotas,pagado_usd,proximo_paso,proximo_fecha,actualizado_en", jwt).catch(sinTabla),
     traer("cliente_nota", "select=id,clave,tipo,texto,autor,creado_en", jwt).catch(sinTabla),
   ]);
+  // Vigia del calendario (0023). Sin la migracion, el panel no muestra la seccion.
+  const citas = await traer("negocio_cita", "select=id,inicio,nombre,calendario,estado,motivo,revisada_en", jwt).catch(sinTabla);
   // Solo las piezas cuyo link anoto el setter en una venta: el catalogo entero
   // son miles de filas. El like es un prefiltro; el cruce exacto lo hace
   // atribuirVentas comparando la clave completa.
@@ -1207,6 +1221,7 @@ async function construirNegocio(jwt, deCuenta) {
         historias.map((h) => ({ id: h.historia_id, permalink: h.permalink, fecha: h.publicado_en })),
       ),
       conciliacion,
+      citas: resumirCitas(citas),
       llamadas: [...llamadas].sort((a, b) => b.fecha.localeCompare(a.fecha) || a.prospecto.localeCompare(b.prospecto)).map((l) => ({
         fecha: l.fecha, prospecto: l.prospecto, fuente: l.fuente ?? null, asistio: l.asistio ?? null,
         nota: aNumero(l.nota), resultado: l.resultado ?? null, plan: l.plan ?? null, monto_usd: aNumero(l.monto_usd),
