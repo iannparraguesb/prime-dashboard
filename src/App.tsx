@@ -121,6 +121,9 @@ export default function App() {
   };
   const ig = yo.instagram;
   const reconectar = esAlumno && ig && (ig.estado === "vencida" || ig.estado === "error");
+  // La seccion que el alumno pidio pero todavia no puede ver (sin Instagram conectado).
+  const pedidaSinConexion = esAlumno && !conectado && seccion !== "instagram" && permitida(seccion)
+    ? SECCIONES.find((x) => x.id === seccion) ?? null : null;
 
   return (
     <div className="app" key={s.sesion.user.id}>
@@ -198,6 +201,14 @@ export default function App() {
           <div className="cabecera-acciones" id="cabecera-acciones" />
         </header>
 
+        {/* Alumno sin Instagram que toca otra seccion: la vista sigue siendo "Mi Instagram",
+            pero dice que pidio y que le falta, en vez de no hacer nada. La region queda
+            montada siempre para que el lector la anuncie (NCE-063). */}
+        {esAlumno && !conectado ? (
+          <p role="status" className={pedidaSinConexion ? "aviso-global aviso-seccion" : "sr-only"}>
+            {pedidaSinConexion ? `Para ver ${pedidaSinConexion.texto.toLowerCase() === "dashboard" ? "tu Dashboard" : `«${pedidaSinConexion.texto}»`} primero conecta tu cuenta de Instagram.` : ""}
+          </p>
+        ) : null}
         {vista === "instagram" ? <ConectarInstagram yo={yo} jwt={jwt} recargar={recargarYo} /> : vista === "alumnos" ? (
           <Suspense fallback={<EsqueletoGrilla />}><Alumnos jwt={jwt} /></Suspense>
         ) : (

@@ -3065,3 +3065,5 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
 .dash-seg-delta { font-size: 13px; color: var(--texto-2); font-variant-numeric: tabular-nums; }
 .dash-seg-delta.sube { color: var(--bien); }
 .dash-seg-delta.baja { color: var(--mal); }
+/* Aviso "para ver X primero conecta tu Instagram": mismo ancho que Mi Instagram (860). */
+.aviso-seccion { max-width: 860px; }

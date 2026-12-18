@@ -3,7 +3,7 @@
 // nunca falla da una falsa sensacion de seguridad.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -52,7 +52,7 @@ const LIMPIO = {
   ".env.example": "VITE_SUPABASE_URL=\nSUPABASE_SERVICE_KEY=\n",
 };
 
-function correr(cambios = {}) {
+function correr(cambios = {}, { enlaces = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "evals-"));
   try {
     for (const [ruta, contenido] of Object.entries({ ...LIMPIO, ...cambios })) {
@@ -60,6 +60,8 @@ function correr(cambios = {}) {
       mkdirSync(dirname(join(dir, ruta)), { recursive: true });
       writeFileSync(join(dir, ruta), contenido);
     }
+    // Enlaces simbolicos sin versionar (p. ej. node_modules enlazado desde otro worktree).
+    for (const [ruta, destino] of Object.entries(enlaces)) symlinkSync(join(dir, destino), join(dir, ruta));
     execFileSync("git", ["init", "-q"], { cwd: dir });
     const r = spawnSync(process.execPath, [SCRIPT, "--json"], { env: { ...process.env, EVALS_RAIZ: dir }, encoding: "utf8" });
     const salida = JSON.parse(r.stdout);
@@ -208,4 +210,11 @@ test("consultas-por-cuenta: workspace_id=is.null es la lista del equipo", () => 
     "server.mjs": 'const deWorkspace = ws ? `workspace_id=eq.${ws}` : "workspace_id=is.null";\nrest(`cosa?select=*&${deWorkspace}`, { jwt });\nrest("cosa?select=*&workspace_id=is.null", { jwt });\n',
   });
   assert.ok(!r.fallan.includes("consultas-por-cuenta"));
+});
+
+test("secretos-versionados: un enlace a una carpeta sin versionar no tumba el chequeo", () => {
+  // Un worktree nuevo enlaza node_modules desde otro: git lo lista como archivo sin
+  // seguimiento, pero es una carpeta. Antes, leerlo daba EISDIR y el chequeo "se caia".
+  const r = correr({}, { enlaces: { node_modules: "src" } });
+  assert.ok(!r.fallan.includes("secretos-versionados"), JSON.stringify(r));
 });

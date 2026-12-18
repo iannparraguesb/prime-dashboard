@@ -351,7 +351,11 @@ const CHEQUEOS = [
         for (const [nombre, contenido, que] of patrones) {
           if (nombre && nombre.test(ruta.split("/").pop())) fallas.push({ archivo: ruta, detalle: que });
         }
-        if (!existsSync(join(RAIZ, ruta)) || statSync(join(RAIZ, ruta)).size > 2_000_000) continue;
+        // Un enlace a una carpeta (p. ej. node_modules enlazado en otro worktree) no es
+        // un archivo: leerlo tumbaba el chequeo entero con EISDIR.
+        if (!existsSync(join(RAIZ, ruta))) continue;
+        const info = statSync(join(RAIZ, ruta));
+        if (!info.isFile() || info.size > 2_000_000) continue;
         const texto = readFileSync(join(RAIZ, ruta), "utf8");
         for (const [, contenido, que] of patrones) {
           if (!contenido) continue;
