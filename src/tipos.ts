@@ -304,6 +304,8 @@ export interface Analisis {
   /** en_proceso: esperando la primera sincronizacion. sin_publicaciones: ya
    *  sincronizo y la cuenta no trajo piezas (NCE-068). */
   estado_sincronizacion?: "en_proceso" | "sin_publicaciones";
+  /** Fecha de la publicacion mas reciente, sin el recorte de 180 dias del resumen. */
+  ultima_publicacion?: string | null;
   /** Presente solo cuando el backend todavia no tiene datos. */
   error?: string;
   comando?: string;

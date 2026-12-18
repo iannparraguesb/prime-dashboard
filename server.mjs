@@ -1490,6 +1490,9 @@ async function atender(req, res) {
         const corte = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
         const corteHist = new Date(Date.now() - 180 * 86_400_000).toISOString().slice(0, 10);
         d.rankings.todas = [];
+        // "Para hacer hoy" necesita la ultima publicacion aunque tenga mas de 180 dias:
+        // sin ella, quien lleva meses sin publicar veria "Estas al dia".
+        d.ultima_publicacion = d.calendario.reduce((m, p) => (p.fecha && (!m || p.fecha > m) ? p.fecha : m), null);
         d.calendario = d.calendario.filter(p => p.fecha >= corteHist).map(p => p.fecha >= corte
           ? { id: p.id, fecha: p.fecha, permalink: p.permalink, formato: p.formato, thumb: p.thumb,
               primera_linea: p.primera_linea.slice(0, 90), alcance: p.alcance, vistas: p.vistas, guardados: p.guardados,

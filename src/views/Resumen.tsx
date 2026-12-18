@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Delta, NADA, NOMBRE_FORMATO, num, compacto, pct } from "../components/ui";
 import { GraficoBarras } from "../components/GraficoBarras";
+import { Tendencia } from "../components/Tendencia";
 import { MetasMes } from "../components/MetasMes";
 import { Icono, type NombreIcono } from "../components/icons";
 import { SinPublicaciones, Sincronizando } from "../components/states";
 import { useApi } from "../hooks/useApi";
 import { Calendario } from "./Calendario";
+import { diasEntre, fechaCorta, hoyEnChile, nombreMes, tareasDeHoy, type Tarea } from "../lib/tareas";
 import type { Analisis, FilaCalendario, Numerico } from "../tipos";
 
 const DIA = 86_400_000;
@@ -53,6 +55,8 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
   const historial = d.cuenta.seguidores_historial ?? [];
   const baseSeg = historial.find((h) => h.fecha >= desde) ?? historial[0];
   const ganados = baseSeg && d.cuenta.followers_count !== null ? d.cuenta.followers_count - baseSeg.seguidores : null;
+  // Seguidores en el periodo elegido, por fecha real de cada medicion (F3).
+  const puntosSeg = useMemo(() => historial.filter((h) => h.fecha >= desde).map((h) => ({ fecha: h.fecha, valor: h.seguidores })), [historial, desde]);
 
   const total = (xs: FilaCalendario[], k: keyof FilaCalendario) => sumar(xs.map((p) => p[k] as Numerico | undefined));
   const alcance = total(actual, "alcance");
@@ -61,6 +65,32 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
     .sort((a, b) => (b.guardados ?? 0) - (a.guardados ?? 0));
   const grafico = useMemo(() => agrupar(actual, dias, ahora), [actual, dias, ahora]);
   const propuesta = d.mesa.propuestas[0];
+
+  // "Para hacer hoy": reglas en src/lib/tareas.ts. La ultima publicacion sale de
+  // todo el calendario (no del periodo elegido) y las fechas son de Chile.
+  const hoy = hoyEnChile();
+  // El servidor manda la fecha sin el recorte de 180 dias del calendario.
+  const ultimaPublicacion = d.ultima_publicacion !== undefined ? d.ultima_publicacion : filas.reduce<string | null>((m, p) => (p.fecha && (!m || p.fecha > m) ? p.fecha : m), null);
+  // Solo el mes en curso: el 2 de diciembre el ultimo mes con datos puede ser noviembre.
+  const metasMes: "cargadas" | "vacias" | "sin_migracion" | "desconocido" = !admin || !negocio || !mesActual || mesActual.inicio.slice(0, 7) !== hoy.slice(0, 7)
+    ? "desconocido"
+    : negocio.metas === null ? "sin_migracion"
+      : negocio.metas.some((m) => m.mes === mesActual.inicio) ? "cargadas" : "vacias";
+  const tareas = tareasDeHoy({
+    hoy, snapshot: d.snapshot || null, ultimaPublicacion,
+    equipo, metas: metasMes, mes: nombreMes(hoy),
+  });
+  // Lo publicado hace poco sigue sumando: la comparacion contra el periodo
+  // anterior castiga a las piezas jovenes. Se dice al lado del numero.
+  const recientes = ultimaPublicacion !== null && (diasEntre(ultimaPublicacion, hoy) ?? 99) < 7;
+  // Ventas (solo admin): cargando, error y vacio no son "cero ventas".
+  const estadoNeg: "cargando" | "error" | "vacio" | "ok" = neg.error ? "error" : neg.aviso ? "vacio" : !negocio ? "cargando" : "ok";
+  // Reintentar no desmonta el boton (NCE-063): mientras recarga tras un error,
+  // el pie sigue diciendo que fallo y el boton queda deshabilitado.
+  const [reintentandoNeg, setReintentandoNeg] = useState(false);
+  useEffect(() => { if (!neg.cargando) setReintentandoNeg(false); }, [neg.cargando]);
+  const reintentarNeg = () => { setReintentandoNeg(true); neg.recargar(); };
+  const estadoVentas = reintentandoNeg && estadoNeg === "cargando" ? "reintentando" : estadoNeg;
 
   if (d.estado_sincronizacion && !filas.length) {
     return (
@@ -83,6 +113,7 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
       {!equipo ? <Bienvenida /> : null}
 
       <div className="dash-main">
+        <ParaHacerHoy tareas={tareas} snapshot={d.snapshot || null} />
         <div className="kpis dash-kpis">
           <Kpi icono="vista" titulo="Vistas totales" valor={compacto(total(actual, "vistas"))} pie={<Delta actual={total(actual, "vistas")} previo={total(previo, "vistas")} texto="vs anterior" />} />
           <Kpi icono="guardado" titulo="Guardados" valor={compacto(guardados)} pie={<Delta actual={guardados} previo={total(previo, "guardados")} texto="vs anterior" />} />
@@ -93,6 +124,9 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
                 ? <Delta actual={sumar(hActual.map((h) => h.respuestas))} previo={sumar(hPrevio.map((h) => h.respuestas))} texto="vs anterior" />
                 : `en ${num(hActual.length)} historias capturadas`} />
         </div>
+        <p className="dash-nota">
+          Comparado con los {dias} días anteriores.{recientes ? " Lo que publicaste estos días todavía está sumando vistas y guardados." : ""}
+        </p>
 
         {grafico.etiquetas.length ? (
           <div className="dash-graficos">
@@ -167,23 +201,41 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
           <>
             <div className="card kpi dash-dinero">
               <div className="kpi-lbl"><Icono nombre="dinero" size={13} /> Facturación del mes</div>
-              <div className="kpi-val num">{neg.cargando && !negocio ? NADA : usd(mesActual?.ingresos_usd)}</div>
-              <div className="kpi-pie">{mesActual?.ventas ? `${num(mesActual.ventas)} ${mesActual.ventas === 1 ? "cliente nuevo" : "clientes nuevos"}` : "sin ventas registradas este mes"}</div>
+              <div className="kpi-val num" aria-busy={estadoNeg === "cargando"}>{estadoNeg === "ok" ? usd(mesActual?.ingresos_usd) : NADA}</div>
+              <div className="kpi-pie">
+                <EstadoVentas estado={estadoVentas} aviso={neg.aviso?.error} reintentar={reintentarNeg}>
+                  {mesActual?.ventas ? `${num(mesActual.ventas)} ${mesActual.ventas === 1 ? "cliente nuevo" : "clientes nuevos"}` : "sin ventas registradas este mes"}
+                </EstadoVentas>
+              </div>
             </div>
             <div className="card kpi dash-dinero">
               <div className="kpi-lbl"><Icono nombre="megafono" size={13} /> Por cada US$1 en anuncios</div>
-              <div className="kpi-val num">{mesActual?.roas_total === null || mesActual?.roas_total === undefined ? NADA : `US$${mesActual.roas_total.toLocaleString("es-CL", { maximumFractionDigits: 1 })}`}</div>
-              <div className="kpi-pie">{mesActual ? `${usd(mesActual.gasto_usd)} invertidos este mes` : NADA}</div>
+              <div className="kpi-val num" aria-busy={estadoNeg === "cargando"}>{estadoNeg !== "ok" || mesActual?.roas_total === null || mesActual?.roas_total === undefined ? NADA : `US$${mesActual.roas_total.toLocaleString("es-CL", { maximumFractionDigits: 1 })}`}</div>
+              <div className="kpi-pie">
+                <EstadoVentas estado={estadoVentas} aviso={neg.aviso?.error} reintentar={reintentarNeg}>
+                  {mesActual?.gasto_usd ? `${usd(mesActual.gasto_usd)} invertidos este mes` : "sin inversión en anuncios registrada este mes"}
+                </EstadoVentas>
+              </div>
             </div>
           </>
         ) : null}
+
+        <section className="card dash-lado-card dash-seguidores" aria-labelledby="seg-titulo">
+          <span className="kpi-lbl" id="seg-titulo"><Icono nombre="perfil" size={13} /> Seguidores</span>
+          <div className="dash-seg-cifras">
+            <span className="kpi-val num">{d.cuenta.followers_count === null ? NADA : num(d.cuenta.followers_count)}</span>
+            <span className={`dash-seg-delta${ganados === null || ganados === 0 ? "" : ganados > 0 ? " sube" : " baja"}`}>
+              {ganados === null ? NADA : `${ganados >= 0 ? "+" : ""}${num(ganados)}`}{baseSeg ? ` desde el ${diaMes(baseSeg.fecha)}` : ""}
+            </span>
+          </div>
+          <Tendencia puntos={puntosSeg} formato={(v) => num(v)} etiqueta={`Seguidores, últimos ${dias} días`} alto={120} />
+        </section>
 
         <div className="card dash-lado-card">
           <span className="kpi-lbl">Resumen rápido</span>
           <Fila titulo="Alcance total" sub={`últimos ${dias} días`} valor={compacto(alcance)} />
           <Fila titulo="Tasa de guardado" sub="guardados / alcance" valor={alcance && guardados !== null ? pct((guardados / alcance) * 100, 2) : NADA} />
           <Fila titulo="Más guardada" sub={mejor[0] ? (mejor[0].primera_linea || "sin texto").slice(0, 34) : "sin publicaciones"} valor={compacto(mejor[0]?.guardados ?? null)} enlace={mejor[0]?.permalink ?? null} />
-          <Fila titulo="Seguidores nuevos" sub={baseSeg ? `desde el ${diaMes(baseSeg.fecha)}` : `últimos ${dias} días`} valor={ganados === null ? NADA : `${ganados >= 0 ? "+" : ""}${num(ganados)}`} />
           <Fila titulo="Publicaciones" sub={hActual.length ? `+ ${num(hActual.length)} historias` : "sin historias capturadas"} valor={num(actual.length)} />
         </div>
 
@@ -195,6 +247,62 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
         <Calendario d={d} />
       </section>
     </div>
+  );
+}
+
+/** Pie de las tarjetas de ventas: mientras carga, si fallo o si no hay datos
+ *  cargados, lo dice. Nunca "sin ventas" cuando en realidad no se pudo leer. */
+function EstadoVentas({ estado, aviso, reintentar, children }: { estado: "cargando" | "reintentando" | "error" | "vacio" | "ok"; aviso?: string; reintentar: () => void; children: ReactNode }) {
+  if (estado === "cargando") return <span>Cargando ventas…</span>;
+  if (estado === "error" || estado === "reintentando") {
+    const ocupado = estado === "reintentando";
+    return (
+      <span role="status">
+        No pudimos cargar las ventas.{" "}
+        <button type="button" className="dash-enlace dash-enlace-boton" onClick={reintentar} disabled={ocupado} aria-busy={ocupado}>
+          {ocupado ? "Reintentando…" : "Reintentar"}
+        </button>
+      </span>
+    );
+  }
+  if (estado === "vacio") return <span>{aviso ?? "Todavía no hay ventas cargadas."}</span>;
+  return <>{children}</>;
+}
+
+const ICONO_TAREA: Record<Tarea["id"], NombreIcono> = { "datos-viejos": "reloj", publicar: "calendario", metas: "etiqueta" };
+
+/** Lo que conviene hacer hoy, derivado de los datos (src/lib/tareas.ts). */
+function ParaHacerHoy({ tareas, snapshot }: { tareas: Tarea[]; snapshot: string | null }) {
+  const n = tareas.length;
+  return (
+    <section className="card hoy" aria-labelledby="hoy-titulo">
+      <div className="hoy-cab">
+        <h2 id="hoy-titulo" className="dash-titulo">
+          {n ? `Para hacer hoy · ${n} ${n === 1 ? "cosa" : "cosas"}` : "Estás al día"}
+        </h2>
+        {snapshot ? <span className="hoy-frescura">Datos de Instagram al {fechaCorta(snapshot)}</span> : null}
+      </div>
+      {n ? (
+        <ol className="hoy-lista">
+          {tareas.map((t) => (
+            <li key={t.id} className="hoy-tarea" data-tono={t.tono}>
+              <span className="hoy-icono" aria-hidden="true"><Icono nombre={ICONO_TAREA[t.id]} size={16} /></span>
+              <div className="hoy-texto">
+                <strong>{t.titulo}</strong>
+                <span>{t.detalle}</span>
+              </div>
+              {t.accion ? (
+                <a className="btn" href={t.accion.href} {...(t.accion.externo ? { target: "_blank", rel: "noreferrer" } : {})}>
+                  {t.accion.texto}
+                </a>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="hoy-vacio">No hay nada pendiente según tus últimos datos. Sigue publicando a tu ritmo.</p>
+      )}
+    </section>
   );
 }
 
