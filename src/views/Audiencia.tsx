@@ -1,4 +1,4 @@
-import { SinDatosSeccion } from "../components/states";
+import { SinDatosSeccion, Sincronizando } from "../components/states";
 import { Base, Kpi, Nota, num, pct } from "../components/ui";
 import type { Analisis } from "../tipos";
 
@@ -67,25 +67,29 @@ export function Audiencia({ d }: { d: Analisis }) {
     !Object.keys(a.edad ?? {}).length &&
     !Object.keys(a.genero ?? {}).length;
 
+  // Primera sincronizacion en curso: no es que Instagram no entregue el
+  // desglose, es que todavia no llego nada (igual que en Resumen e Historias).
+  if (vacio && d.estado_sincronizacion === "en_proceso") return <Sincronizando />;
+
   if (vacio) {
     return (
       <>
         <SinDatosSeccion
-          titulo="Sin datos demograficos"
+          titulo="Sin datos demográficos"
           porque={
             a.nota ??
-            "La API no devolvio demografia. Necesita 100+ seguidores y el permiso instagram_manage_insights vigente."
+            "Instagram no devolvió la demografía. Necesita 100+ seguidores y el permiso de estadísticas vigente."
           }
         />
         <Nota>
-          Esto no significa que la audiencia sea cero: significa que Instagram no entrego el desglose. Son dos
-          diagnosticos distintos y llevan a acciones distintas.
+          Esto no significa que la audiencia sea cero: significa que Instagram no entregó el desglose. Son dos
+          diagnósticos distintos y llevan a acciones distintas.
         </Nota>
       </>
     );
   }
 
-  const base = `Sobre ${num(a.seguidores)} seguidores. Instagram entrega esta demografia solo con 100+ seguidores en la dimension y la recalcula a su ritmo, asi que no cuadra al dia con el conteo de perfil.`;
+  const base = `Sobre ${num(a.seguidores)} seguidores. Instagram entrega esta demografía solo con 100+ seguidores en la dimensión y la recalcula a su ritmo, así que no cuadra al día con el conteo de perfil.`;
   const primero = (datos: Record<string, number>) => Object.entries(datos ?? {}).sort((x, y) => y[1] - x[1])[0] ?? null;
   const pais = primero(a.paises);
   const ciudad = primero(a.ciudades);
@@ -102,10 +106,10 @@ export function Audiencia({ d }: { d: Analisis }) {
         <Kpi etiqueta="Edad dominante" valor={edad?.[0] ?? "—"} pie={edad ? `${num(edad[1])} seguidores` : "sin dato"} icono="alcance" />
         <Kpi etiqueta="Cortes disponibles" valor={num([a.paises,a.ciudades,a.edad,a.genero].filter(x=>Object.keys(x??{}).length).length)} pie="país, ciudad, edad y género" icono="piezas" />
       </div>
-      <Distribucion titulo="Paises" datos={a.paises} nota={base} />
+      <Distribucion titulo="Países" datos={a.paises} nota={base} />
       <Distribucion titulo="Ciudades" datos={a.ciudades} limite={12} nota={base} />
       <Distribucion titulo="Edad" datos={a.edad} nota={base} />
-      <Distribucion titulo="Genero" datos={a.genero} nota={base} />
+      <Distribucion titulo="Género" datos={a.genero} nota={base} />
       {a.nota ? <Nota>{a.nota}</Nota> : null}
     </div>
   );

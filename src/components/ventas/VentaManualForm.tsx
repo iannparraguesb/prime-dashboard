@@ -138,7 +138,7 @@ export function VentaManualForm({
             <div className="vmano-campo vmano-monto">
               <span>Monto</span>
               <div className="vmano-monto-fila">
-                <input value={montoTxt} onChange={(e) => setMontoTxt(e.target.value)} placeholder="997" inputMode="decimal" />
+                <input value={montoTxt} onChange={(e) => setMontoTxt(e.target.value)} placeholder="997" inputMode="decimal" aria-label="Monto" />
                 <select value={moneda} onChange={(e) => setMoneda(e.target.value as "USD" | "CLP")} aria-label="Moneda">
                   <option value="USD">USD</option>
                   <option value="CLP">CLP</option>

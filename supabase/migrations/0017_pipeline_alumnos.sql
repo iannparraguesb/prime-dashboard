@@ -1,3 +1,5 @@
+-- REEMPLAZADA en parte por 0021: pipeline_alumnos con tope de 1.000 y filtro de miembros activos. NO volver a aplicar este archivo sobre una base
+-- que ya tiene 0021 (lo deja en un estado anterior o roto; evaluacion de base de datos 2026-12-12).
 -- Seguimiento de alumnos invitados, de punta a punta. Aditiva e idempotente.
 -- Requiere 0008, 0013 y 0016.
 --

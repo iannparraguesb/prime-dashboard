@@ -73,6 +73,7 @@ async function meta(url, opciones = {}) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok || d.error || d.error_type) {
     console.error(JSON.stringify({ evento: "instagram_oauth_error", paso: new URL(url).pathname, estado: r.status }));
+    // eval-ok: ui-promesas-de-tiempo consejo de reintento ante un error de Meta, no promesa de cuando llegan los datos
     throw new HttpError(502, "Instagram no aceptó la conexión. Vuelve a intentarlo en unos minutos.");
   }
   return d;
@@ -86,6 +87,7 @@ export async function intercambiar(c, code, redirect) {
     body: new URLSearchParams({ client_id: c.appId, client_secret: c.secreto, grant_type: "authorization_code", redirect_uri: redirect, code }),
   });
   const datosCorto = Array.isArray(corto.data) ? corto.data[0] : corto;
+  // eval-ok: ui-promesas-de-tiempo consejo de reintento ante un error de Meta, no promesa de cuando llegan los datos
   if (!datosCorto?.access_token) throw new HttpError(502, "Instagram no aceptó la conexión. Vuelve a intentarlo en unos minutos.");
   const permisos = String(datosCorto.permissions ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 

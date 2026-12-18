@@ -10,6 +10,12 @@ La migración `supabase/migrations/0007_plan_interno.sql` ya fue aplicada al pro
 
 ---
 
+## Calidad y trabajo entre agentes
+
+Antes de tocar código, lee `CLAUDE.md`. El proceso de evals y feedback loop está en `docs/calidad/README.md`:
+`npm run evals` (también corre en CI), `npm run agentes` para coordinarse y el registro de errores aprendidos
+en `docs/calidad/no-cometer-errores.md`. La incorporación de alumnos está en `docs/onboarding-alumnos.md`.
+
 ## Para qué sirve
 
 No muestra los números que Instagram ya muestra. Responde una pregunta que Instagram no responde: **qué contenido funcionó de verdad, y qué conviene volver a hacer.**

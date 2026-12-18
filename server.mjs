@@ -453,7 +453,12 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId) {
   }
   if (seccion === "negocio") return await construirNegocio(jwt, deCuenta);
   if (seccion === "historias") {
-    const [filas, metricas] = await Promise.all([traer("historia", `select=*&${deCuenta}&order=publicado_en.desc,historia_id.asc`, jwt), traer("historia_metrica", "select=*&order=fecha_snapshot.desc,historia_id.asc", jwt)]);
+    const [filas, metricas] = await Promise.all([
+      traer("historia", `select=*&${deCuenta}&order=publicado_en.desc,historia_id.asc`, jwt),
+      // Sin el join, un alumno (o Leo, con cientos de alumnos) baja las metricas
+      // de todas las historias visibles y choca con MAX_FILAS.
+      traer("historia_metrica", `select=*,historia!inner(cuenta_id)&historia.${deCuenta}&order=fecha_snapshot.desc,historia_id.asc`, jwt),
+    ]);
     return { historias: construirHistorias(filas, metricas) };
   }
   if (seccion === "audiencia") {
@@ -494,7 +499,7 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId) {
     traer("v_base_formato", `select=*&${deCuenta}`, jwt),
     si(necesita("resumen", "piezas", "palabra-clave"), "v_pilar_rendimiento", `select=*&${deCuenta}`),
     si(necesita("palabra-clave"), "v_efecto_palabra_clave", `select=*&${deCuenta}`),
-    traer("pieza_pilar", "select=post_id,pilar", jwt),
+    traer("pieza_pilar", `select=post_id,pilar,pieza!inner(cuenta_id)&pieza.${deCuenta}`, jwt),
     // Desde la Fase 5, `pieza` tambien guarda publicaciones de la competencia
     // (cuenta_id con prefijo `externa:`). Contarlas como catalogo de Leo
     // inflaba n_total sin que nada avisara.
@@ -509,9 +514,9 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId) {
     // v_pieza_ranking. Leer pieza_metrica entera crece un snapshot por pieza
     // por dia y paso de MAX_FILAS (422) en Publicaciones y Espia.
     si(necesita("piezas"), "v_pieza_ultima", `select=post_id,fecha_snapshot,fuente,interacciones_totales,pieza!inner(cuenta_id)&pieza.${deCuenta}`),
-    si(necesita("audiencia"), "audiencia_snapshot", `select=corte,clave,valor,fecha_snapshot&${deCuenta}&order=fecha_snapshot.desc`),
+    si(necesita("audiencia"), "audiencia_snapshot", `select=corte,clave,valor,fecha_snapshot&${deCuenta}&order=fecha_snapshot.desc,corte.asc,clave.asc`),
     si(necesita("historias", "calendario", "resumen"), "historia", `select=*&${deCuenta}`),
-    si(necesita("historias", "calendario", "resumen"), "historia_metrica", "select=*&order=fecha_snapshot.desc"),
+    si(necesita("historias", "calendario", "resumen"), "historia_metrica", `select=*,historia!inner(cuenta_id)&historia.${deCuenta}&order=fecha_snapshot.desc,historia_id.asc`),
     si(necesita("competencia"), "cuenta", "select=id,username,es_propia"),
     si(necesita("competencia"), "pieza", "select=post_id,cuenta_id,permalink,fecha_publicacion,formato,primera_linea,thumb_path&cuenta_id=like.externa:*"),
     si(necesita("competencia"), "v_pieza_ultima", "select=post_id,likes,comentarios,fecha_snapshot,pieza!inner(cuenta_id)&pieza.cuenta_id=like.externa:*"),

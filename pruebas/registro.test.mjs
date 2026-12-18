@@ -39,6 +39,9 @@ test("normalizar tolera minusculas, espacios, guiones y O/I/L dictadas por error
   assert.equal(normalizarCodigo(" abcde fghjk "), "ABCDEFGHJK");
   assert.equal(normalizarCodigo("ABCDE-FGHJK"), "ABCDEFGHJK");
   assert.equal(normalizarCodigo("o1il0-22222"), "01110" + "22222");
+  // Pegado desde WhatsApp: un punto, coma o comillas no deben invalidar un codigo bueno.
+  assert.equal(normalizarCodigo("ABCDE-FGHJK."), "ABCDEFGHJK");
+  assert.equal(normalizarCodigo("«ABCDE-FGHJK»,"), "ABCDEFGHJK");
   for (const malo of ["", "ABCD", "ABCDEFGHJKM", "UUUUU-UUUUU", null, 123, "A".repeat(50)]) assert.equal(normalizarCodigo(malo), null, String(malo));
 });
 
@@ -126,6 +129,83 @@ test("crear invitacion devuelve el codigo una vez y a la base solo le llega su h
   assert.match(d.codigo, /^[0-9A-Z]{5}-[0-9A-Z]{5}$/);
   assert.deepEqual(llamadas[0].cuerpo, { p_hash: hashCodigo(normalizarCodigo(d.codigo)), p_nota: "Ana Pérez", p_dias: 14 });
   assert.equal(llamadas[0].op.headers.authorization, "Bearer jwt-admin");
+});
+
+/** La base responde una fila por hash recibido, como crear_invitaciones_alumnos (0021). */
+function simularLote(transformar = (filas) => filas) {
+  const llamadas = [];
+  globalThis.fetch = async (url, op = {}) => {
+    const cuerpo = JSON.parse(op.body);
+    llamadas.push({ url: String(url), op, cuerpo });
+    const filas = cuerpo.p_hashes.map((h, i) => ({ id: `fila-${i}`, codigo_hash: h, expira_en: "2026-12-25T00:00:00Z" }));
+    return new Response(JSON.stringify(transformar(filas)), { status: 200 });
+  };
+  return llamadas;
+}
+
+test("lote: un codigo por alumno, emparejado por hash aunque dos se llamen igual", async () => {
+  const llamadas = simularLote((filas) => [...filas].reverse()); // la base no garantiza el orden
+  const r = res();
+  await rutaInvitaciones({ method: "POST", ...req({ notas: [" Ana ", "Beto", "Ana"] }) }, r, admin, ENV);
+  const d = JSON.parse(r.cuerpo);
+  assert.equal(r.codigo, 201);
+  assert.deepEqual(d.invitaciones.map((x) => x.nota), ["Ana", "Beto", "Ana"]);
+  assert.equal(new Set(d.invitaciones.map((x) => x.codigo)).size, 3);
+  assert.equal(llamadas.length, 1, "una sola llamada a la base para todo el lote");
+  assert.ok(llamadas[0].url.endsWith("/rest/v1/rpc/crear_invitaciones_alumnos"));
+  assert.deepEqual(llamadas[0].cuerpo.p_notas, ["Ana", "Beto", "Ana"]);
+  assert.equal(llamadas[0].cuerpo.p_dias, 14);
+  assert.equal(llamadas[0].op.headers.authorization, "Bearer jwt-admin");
+  assert.equal(llamadas[0].op.headers.apikey, "anon");
+  d.invitaciones.forEach((x, i) => {
+    assert.match(x.codigo, /^[0-9A-Z]{5}-[0-9A-Z]{5}$/);
+    assert.equal(llamadas[0].cuerpo.p_hashes[i], hashCodigo(normalizarCodigo(x.codigo)), "a la base solo le llega el hash");
+    assert.ok(!llamadas[0].op.body.includes(x.codigo));
+    // Cada codigo queda con la fila que la base creo para SU hash.
+    assert.equal(x.id, `fila-${i}`);
+  });
+});
+
+test("lote: lista vacia, de mas de 50 o con un nombre invalido se rechaza sin tocar la base", async () => {
+  const llamadas = simularLote();
+  for (const notas of [[], "Ana", Array.from({ length: 51 }, (_, i) => `Alumno ${i}`), ["Ana", "   "], ["Ana", 7], ["x".repeat(121)]]) {
+    await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ notas }) }, res(), admin, ENV), (e) => e.status === 400);
+  }
+  assert.equal(llamadas.length, 0);
+});
+
+test("lote: si la base no devuelve una fila por codigo, no se entrega ninguno", async () => {
+  simularLote((filas) => filas.slice(1));
+  const r = res();
+  await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ notas: ["Ana", "Beto"] }) }, r, admin, ENV), (e) => e.status === 502);
+  assert.equal(r.cuerpo, null, "ningun codigo salio en la respuesta");
+});
+
+test("lote: sin la migracion aplicada avisa que falta configurar la base; solo admin", async () => {
+  simular({ "rpc/crear_invitaciones_alumnos": [404, { code: "PGRST202", message: "Could not find the function" }] });
+  await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ notas: ["Ana"] }) }, res(), admin, ENV), (e) => e.status === 503);
+  await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ notas: ["Ana"] }) }, res(), { rol: "lectura", jwt: "j" }, ENV), (e) => e.status === 403);
+});
+
+test("lote: si la base no responde a tiempo, avisa que revise la tabla (504) y no entrega codigos", async () => {
+  globalThis.fetch = async () => { throw Object.assign(new Error("timeout"), { name: "TimeoutError" }); };
+  const r = res();
+  await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ notas: ["Ana", "Beto"] }) }, r, admin, ENV),
+    (e) => e.status === 504 && /Códigos creados/.test(e.message));
+  assert.equal(r.cuerpo, null);
+});
+
+test("un solo codigo: si la base no responde a tiempo tambien avisa que revise la tabla (504)", async () => {
+  globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
+  await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ nota: "Ana" }) }, res(), admin, ENV),
+    (e) => e.status === 504 && /Códigos creados/.test(e.message));
+});
+
+test("lote: nota y notas a la vez es ambiguo y se rechaza sin tocar la base", async () => {
+  let llamo = false;
+  globalThis.fetch = async () => { llamo = true; return new Response("[]"); };
+  await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ nota: "Ana", notas: ["Beto"] }) }, res(), admin, ENV), (e) => e.status === 400);
+  assert.equal(llamo, false);
 });
 
 test("revocar uno ya usado avisa en vez de fingir que funciono", async () => {

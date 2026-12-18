@@ -1,4 +1,6 @@
 name: Sincronizar Instagram (cada hora)
+# Ojo: GitHub no garantiza el horario. En la practica corre con una separacion mediana
+# de ~8 h (NCE-081). No prometer "cada hora" a los alumnos.
 # Historias activas + las 25 publicaciones mas recientes + miniaturas nuevas.
 # Las historias desaparecen de la API a las 24 h: si esto deja de correr, se pierden.
 on:
@@ -24,6 +26,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: ingesta
+      - name: Marcar inicio
+        # ig_alumnos.py cuenta su presupuesto desde aca: el timeout de 20 min es del job entero.
+        run: echo "SYNC_INICIO_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
       - name: Credenciales
         env:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}

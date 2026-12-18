@@ -14,6 +14,7 @@ const leer = (m) => readFile(new URL(`../supabase/migrations/${m}`, import.meta.
 const PREVIAS = (await Promise.all(
   ['0008_multiusuario_instagram.sql', '0009_endurecer_permisos_multiusuario.sql', '0013_alumnos_instagram.sql'].map(leer))).join('\n');
 const M0018 = await leer('0018_espia_alumnos.sql');
+const M0022 = await leer('0022_pieza_cuenta_inmutable.sql');
 
 const SHIM = `
   create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
@@ -41,9 +42,11 @@ const SHIM = `
     as $$ select exists (select 1 from usuario where id = auth.uid()) $$;
   create function public.puede_editar() returns boolean language sql stable security definer set search_path = public
     as $$ select exists (select 1 from usuario where id = auth.uid() and rol in ('admin', 'editor')) $$;
-  create table public.cuenta (id text primary key, username text, nombre text, es_propia boolean default false);
+  -- Restricciones como 0001 (username unico, FK de pieza): sin ellas la prueba de 0022 no veia que
+  -- competencia chocaba con la cuenta propia antes de llegar al filtro (NCE-023, tercera vez).
+  create table public.cuenta (id text primary key, username text not null unique, nombre text, es_propia boolean default false);
   create table public.cuenta_metrica (cuenta_id text, fecha_snapshot date, seguidores int);
-  create table public.pieza (post_id text primary key, cuenta_id text, pide_palabra_clave boolean);
+  create table public.pieza (post_id text primary key, cuenta_id text not null references public.cuenta(id), pide_palabra_clave boolean);
   create table public.pieza_metrica (post_id text, fecha_snapshot date, alcance int, guardados int, likes int);
   create table public.pieza_pilar (post_id text, pilar text);
   create table public.historia (historia_id text primary key, cuenta_id text);
@@ -128,6 +131,7 @@ await db.exec(`
     ('rival1','listo'),('rival2','listo'),('rival3','listo'),('rival4','listo'),('rival5','listo');
 `);
 await db.exec(M0018);
+await db.exec(M0022);
 
 /** Corre `pasos` como ese rol y usuario dentro de una transaccion que siempre
  *  se deshace: ninguna prueba deja estado para la siguiente. */
@@ -154,6 +158,9 @@ const agregar = (q, username) => q(`insert into public.cuenta_vigilada (username
 
 test('0018 se aplica dos veces sin error y deja un solo trigger de tope', async () => {
   await db.exec(M0018);
+  // Re-aplicar 0018 recrea alumno_espia SIN la capa de 0022 (NCE-026): se vuelve a aplicar 0022,
+  // como habria que hacer en produccion.
+  await db.exec(M0022);
   const { rows } = await db.query(
     `select tgname from pg_trigger where tgrelid = 'public.cuenta_vigilada'::regclass and not tgisinternal`);
   assert.deepEqual(rows.map((r) => r.tgname), ['cuenta_vigilada_reglas']);
@@ -348,4 +355,88 @@ test('aunque una policy vieja fuera abierta, la restrictiva mantiene cada lista 
   } finally {
     await db.exec('rollback');
   }
+});
+
+// Evaluacion de seguridad 2026-12-12 (NCE-045): ig_competencia.py hacia upsert por
+// post_id con cuenta_id 'externa:<usuario>'. Si un alumno vigilaba a otro alumno
+// (o a Leo), las publicaciones propias pasaban a 'externa:' y la policy de Espia
+// le abria sus metricas privadas.
+test('vigilar a otro alumno no le abre sus metricas: una publicacion propia no pasa a externa', async () => {
+  await db.exec('begin');
+  try {
+    await db.exec("insert into public.pieza_metrica values ('p-b', '2026-11-02', 777, 55, 12)");
+    await db.exec(`insert into public.cuenta_vigilada (username, workspace_id) values ('beto', '${WS.A}')`);
+    await db.exec('set local role service_role');
+    // Lo que hacia ig_competencia.py: upsert por post_id con la cuenta "externa".
+    await db.exec('savepoint upsert');
+    await assert.rejects(
+      db.query(`insert into public.pieza (post_id, cuenta_id) values ('p-b', 'externa:beto')
+                on conflict (post_id) do update set cuenta_id = excluded.cuenta_id`),
+      /pieza_ajena/);
+    await db.exec('rollback to savepoint upsert');
+    await db.exec('reset role; set local role authenticated');
+    await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [U.ana]);
+    assert.deepEqual((await db.query(`select 1 from public.pieza_metrica where post_id = 'p-b'`)).rows, [], 'Ana no ve las metricas de Beto');
+    await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [U.beto]);
+    assert.deepEqual(col((await db.query('select post_id from public.pieza')).rows, 'post_id'), ['p-b'], 'Beto sigue viendo su publicacion');
+  } finally {
+    await db.exec('rollback');
+  }
+});
+
+test('0022 devuelve a su dueno las publicaciones que ya se habian cruzado, y se aplica dos veces', async () => {
+  await db.exec('begin');
+  try {
+    // Una publicacion de Leo que la ingesta de competencia ya se habia llevado (antes del trigger),
+    // con una medicion de competencia (solo likes) mas reciente que la real.
+    await db.exec("insert into public.cuenta (id, username) values ('externa:leo_opazo', 'leo_opazo')");
+    await db.exec('alter table public.pieza disable trigger pieza_cuenta_inmutable');
+    await db.exec("update public.pieza set cuenta_id = 'externa:leo_opazo' where post_id = 'p-leo'");
+    await db.exec('alter table public.pieza enable trigger pieza_cuenta_inmutable');
+    await db.exec("insert into public.pieza_metrica values ('p-leo', '2026-11-05', null, null, 95)");
+    await db.exec(M0022.replace(/^begin;$|^commit;$/gm, ''));
+    await db.exec(M0022.replace(/^begin;$|^commit;$/gm, ''));
+    assert.equal((await db.query("select cuenta_id from public.pieza where post_id = 'p-leo'")).rows[0].cuenta_id, 'ig-leo');
+    assert.deepEqual((await db.query("select fecha_snapshot::text f, alcance from public.pieza_metrica where post_id = 'p-leo'")).rows,
+      [{ f: '2026-11-01', alcance: 1000 }], 'la medicion de competencia se borra; la real queda');
+    // Y una ajena de verdad sigue siendo ajena.
+    assert.equal((await db.query("select cuenta_id from public.pieza where post_id = 'p-rival1'")).rows[0].cuenta_id, 'externa:rival1');
+  } finally {
+    await db.exec('rollback');
+  }
+});
+
+test('una publicacion colaborativa entre dos cuentas propias queda con su primer dueno, sin tumbar la carga', async () => {
+  await sesion('service_role', null, async (q) => {
+    await q(`insert into public.pieza (post_id, cuenta_id) values ('p-a', 'ig-b')
+             on conflict (post_id) do update set cuenta_id = excluded.cuenta_id`);
+    assert.equal((await q("select cuenta_id from public.pieza where post_id = 'p-a'"))[0].cuenta_id, 'ig-a');
+  });
+});
+
+test('aunque una fila propia se cruzara por otro camino, Espia no muestra sus metricas privadas', async () => {
+  await db.exec('begin');
+  try {
+    // Un cruce que esquiva el trigger (p. ej. un alumno que cambio de @ antes de 0022).
+    await db.exec("insert into public.cuenta (id, username) values ('externa:beto2', 'beto2')");
+    await db.exec('alter table public.pieza disable trigger pieza_cuenta_inmutable');
+    await db.exec("update public.pieza set cuenta_id = 'externa:beto2' where post_id = 'p-b'");
+    await db.exec('alter table public.pieza enable trigger pieza_cuenta_inmutable');
+    await db.exec("insert into public.pieza_metrica values ('p-b', '2026-11-02', 777, 55, 12), ('p-b', '2026-11-03', null, null, 14)");
+    await db.exec(`insert into public.cuenta_vigilada (username, workspace_id) values ('beto2', '${WS.A}')`);
+    await db.exec('set local role authenticated');
+    await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [U.ana]);
+    const filas = (await db.query("select alcance, likes from public.pieza_metrica where post_id = 'p-b'")).rows;
+    assert.deepEqual(filas, [{ alcance: null, likes: 14 }], 'solo la fila publica (likes), nunca la de alcance');
+  } finally {
+    await db.exec('rollback');
+  }
+});
+
+test('vigilar a @x antes de que x conecte no le impide conectar; dos cuentas propias no comparten @', async () => {
+  await sesion('service_role', null, async (q) => {
+    await q("insert into public.cuenta (id, username) values ('externa:nueva', 'nueva')");
+    await q("insert into public.cuenta (id, username) values ('ig-nueva', 'nueva')");
+    await rechaza(q, "insert into public.cuenta (id, username) values ('ig-otra', 'nueva')", /duplicate key|unique/);
+  });
 });

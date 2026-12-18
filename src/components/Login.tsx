@@ -27,7 +27,7 @@ function Campo({ id, etiqueta, ayuda, children }: { id: string; etiqueta: string
     <div className="acceso-campo">
       <label htmlFor={id}>{etiqueta}</label>
       <div className="acceso-input">{children}</div>
-      {ayuda ? <small className="login-ayuda">{ayuda}</small> : null}
+      {ayuda ? <small className="login-ayuda" id={`${id}-ayuda`}>{ayuda}</small> : null}
     </div>
   );
 }
@@ -40,6 +40,8 @@ export function Login({ s }: { s: EstadoSesion }) {
   const [codigo, setCodigo] = useState("");
   const [registrando, setRegistrando] = useState(false);
   const [errorRegistro, setErrorRegistro] = useState<string | null>(null);
+  /** La cuenta se creo en este intento: si el ingreso que sigue falla, decirlo. */
+  const [recienCreada, setRecienCreada] = useState(false);
 
   if (s.faltaConfig) {
     return (
@@ -59,15 +61,38 @@ export function Login({ s }: { s: EstadoSesion }) {
 
   const registro = modo === "registro";
   const ocupado = s.cargando || registrando;
-  const puede = email.trim().length > 3 && (registro ? clave.length >= 10 && codigo.trim().length >= 10 : clave.length > 0) && !ocupado;
-  const error = registro ? errorRegistro : s.error;
+  // El boton solo espera que haya algo escrito. Los largos (clave y codigo) se
+  // revisan al enviar, con un mensaje que dice que falta: un boton apagado sin
+  // motivo deja al alumno adivinando.
+  const puede = Boolean(email.trim()) && clave.length > 0 && (!registro || Boolean(codigo.trim())) && !ocupado;
+  const error = registro
+    ? errorRegistro
+    : s.error && recienCreada
+      ? "Tu cuenta quedó creada. Entra con tu correo y clave."
+      : s.error;
+
+  /** Lo que el servidor tambien rechazaria, dicho antes y con el motivo. */
+  const motivoRegistro = () => {
+    if (clave.length < 10) return `La clave necesita al menos 10 caracteres (llevas ${clave.length}).`;
+    // El servidor acepta el codigo con o sin guion, espacios o puntuacion: se cuentan solo letras y numeros.
+    const largo = codigo.replace(/[^0-9a-z]/gi, "").length;
+    if (largo !== 10) return `El código tiene 10 letras y números (escribiste ${largo}). Revisa el mensaje que te mandaron.`;
+    return null;
+  };
 
   const crearCuenta = async () => {
+    const motivo = motivoRegistro();
+    if (motivo) {
+      setErrorRegistro(motivo);
+      return;
+    }
     setRegistrando(true);
     setErrorRegistro(null);
     try {
       await registrar(email, clave, codigo);
-      // La cuenta ya existe: si entrar fallara, el error se ve en el modo entrar.
+      // La cuenta ya existe: si entrar fallara, el modo entrar lo dice con esa
+      // aclaracion (s.entrar no lanza: deja su error en s.error).
+      setRecienCreada(true);
       setModo("entrar");
       await s.entrar(email, clave);
     } catch (e) {
@@ -80,6 +105,7 @@ export function Login({ s }: { s: EstadoSesion }) {
   const cambiarModo = () => {
     setModo(registro ? "entrar" : "registro");
     setErrorRegistro(null);
+    setRecienCreada(false);
     setClave("");
   };
 
@@ -105,12 +131,16 @@ export function Login({ s }: { s: EstadoSesion }) {
           </div>
 
           <form
+            noValidate
             className="acceso-form"
             onSubmit={(ev) => {
               ev.preventDefault();
               if (!puede) return;
               if (registro) void crearCuenta();
-              else void s.entrar(email, clave);
+              else {
+                setRecienCreada(false);
+                void s.entrar(email, clave);
+              }
             }}
           >
             <div className="acceso-entra" data-paso="3">
@@ -134,6 +164,7 @@ export function Login({ s }: { s: EstadoSesion }) {
                   type={verClave ? "text" : "password"}
                   autoComplete={registro ? "new-password" : "current-password"}
                   minLength={registro ? 10 : undefined}
+                  aria-describedby={registro ? "acceso-clave-ayuda" : undefined}
                   value={clave}
                   onChange={(e) => setClave(e.target.value)}
                   placeholder={registro ? "Elige una clave" : "Tu clave"}
@@ -152,10 +183,11 @@ export function Login({ s }: { s: EstadoSesion }) {
 
             {registro ? (
               <div className="acceso-entra" data-paso="5">
-                <Campo id="acceso-codigo" etiqueta="Código de invitación">
+                <Campo id="acceso-codigo" etiqueta="Código de invitación" ayuda="10 letras y números, por ejemplo ABCDE-12345. El guion es opcional.">
                   <input
                     id="acceso-codigo"
                     autoComplete="one-time-code"
+                    aria-describedby="acceso-codigo-ayuda"
                     autoCapitalize="characters"
                     spellCheck={false}
                     value={codigo}
@@ -182,6 +214,12 @@ export function Login({ s }: { s: EstadoSesion }) {
               </button>
             </div>
           </form>
+
+          {!registro ? (
+            <p className="login-ayuda acceso-entra" data-paso="7" style={{ margin: 0, textAlign: "center" }}>
+              ¿Olvidaste tu clave? Escríbele al equipo de Prime Club.
+            </p>
+          ) : null}
 
           <p className="acceso-cambio acceso-entra" data-paso="7">
             {registro ? "¿Ya tienes cuenta?" : "¿Eres alumno y tienes un código?"}{" "}

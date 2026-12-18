@@ -1637,6 +1637,12 @@ select.control {
 /* Invitar alumnos */
 .invitar { padding: var(--e4); display: flex; align-items: flex-end; gap: var(--e3); flex-wrap: wrap; }
 .invitar .login-campo { flex: 1 1 260px; }
+/* Invitar a varios: la lista ocupa todo el ancho y los botones bajan. */
+.invitar[data-varios] .login-campo { flex-basis: 100%; }
+.invitar-lista { min-height: 132px; resize: vertical; line-height: 1.5; }
+.invitar .login-ayuda[data-tono="mal"],
+.invitacion-nueva .login-ayuda[data-tono="mal"] { color: var(--mal); }
+.invitacion-nueva .metas-acciones { flex-wrap: wrap; align-items: center; }
 .invitacion-nueva { padding: var(--e4); display: grid; gap: var(--e3); border-left: 3px solid var(--prime-gold); }
 .invitacion-nueva p { margin: 0; color: var(--texto-2); line-height: 1.6; }
 .invitacion-codigo { font-size: 32px; font-weight: 600; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
@@ -2430,7 +2436,8 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
   border-color: var(--prime-gold-bright);
   box-shadow: 0 0 0 1px var(--prime-gold-bright);
 }
-.pipe-sr {
+.pipe-sr,
+.sr-only {
   position: absolute;
   width: 1px; height: 1px;
   margin: -1px; padding: 0;

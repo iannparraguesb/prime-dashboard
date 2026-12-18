@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Icono } from "../components/icons";
 import { haceCuanto } from "../components/ui";
 import type { Yo } from "../hooks/useYo";
+import { TIEMPOS } from "../lib/tiempos";
 
 async function llamar(jwt: string | null, ruta: string, cuerpo: object = {}) {
   const r = await fetch(ruta, {
@@ -64,7 +65,7 @@ export function ConectarInstagram({ yo, jwt, recargar }: { yo: Yo; jwt: string |
             {reconectar ? (
               <p className="ig-alerta">{ig!.error ?? "Tu conexión necesita renovarse."} Vuelve a conectar para seguir viendo tus datos al día.</p>
             ) : (
-              <p>{ig!.ultima_sincronizacion ? `Tus datos se actualizaron ${haceCuanto(ig!.ultima_sincronizacion)}. Se actualizan solos cada hora.` : "Estamos trayendo tus publicaciones. Tu primera actualización llega en menos de una hora."}</p>
+              <p>{ig!.ultima_sincronizacion ? `Tus datos se actualizaron ${haceCuanto(ig!.ultima_sincronizacion)}. ${TIEMPOS.conectado}` : `Estamos trayendo tus publicaciones. ${TIEMPOS.primera}`}</p>
             )}
             <div className="ig-acciones">
               {reconectar ? <button className="btn btn-primario" disabled={ocupado} onClick={() => void conectar()}>Volver a conectar</button> : <a className="btn btn-primario" href="#resumen">Ver mi resumen</a>}
@@ -87,6 +88,9 @@ export function ConectarInstagram({ yo, jwt, recargar }: { yo: Yo; jwt: string |
             <button className="btn ig-boton" disabled={ocupado} onClick={() => void conectar()}>
               {ocupado ? "Abriendo Instagram…" : "Conectar con Instagram →"}
             </button>
+            {/* Mientras la app de Meta este en modo desarrollo, Instagram rechaza a quien
+                no acepto la invitacion de evaluador, con un error que no dice por que. */}
+            <small>Si Instagram te muestra un error al conectar, revisa que aceptaste la invitación de evaluador.</small>
             <small>Necesitas una cuenta profesional (empresa o creador). Al conectar, aceptas que el equipo de Prime Club vea tus métricas para acompañarte. Puedes desconectarla cuando quieras.</small>
           </div>
         </section>
@@ -111,7 +115,19 @@ export function ConectarInstagram({ yo, jwt, recargar }: { yo: Yo; jwt: string |
 /** Pagina a la que vuelve Instagram: /conectar/instagram?code=…&state=… */
 export function RegresoInstagram({ jwt, alTerminar }: { jwt: string | null; alTerminar: () => void }) {
   const [estado, setEstado] = useState<{ tipo: "cargando" | "ok" | "error"; texto: string }>({ tipo: "cargando", texto: "Conectando tu cuenta…" });
+  const [reintentando, setReintentando] = useState(false);
   const enviado = useRef(false);
+  // El code de Instagram sirve una sola vez: reintentar es empezar la conexion de nuevo.
+  const reintentar = async () => {
+    setReintentando(true);
+    try {
+      const { url } = await llamar(jwt, "/api/instagram/iniciar");
+      window.location.assign(url);
+    } catch (e) {
+      setEstado({ tipo: "error", texto: e instanceof Error ? e.message : "No pudimos iniciar la conexión." });
+      setReintentando(false);
+    }
+  };
   useEffect(() => {
     if (enviado.current || !jwt) return;
     enviado.current = true;
@@ -131,8 +147,17 @@ export function RegresoInstagram({ jwt, alTerminar }: { jwt: string | null; alTe
       <div className="card login-caja" role="status">
         <h1 style={{ fontSize: 22 }}>{estado.tipo === "ok" ? "Instagram conectado" : estado.tipo === "error" ? "No se pudo conectar" : "Un momento…"}</h1>
         <p>{estado.texto}</p>
-        {estado.tipo === "ok" ? <p style={{ color: "var(--texto-3)" }}>Tus publicaciones aparecerán en tu panel en menos de una hora.</p> : null}
-        {estado.tipo !== "cargando" ? <button className="btn btn-primario" onClick={alTerminar}>Ir a mi panel</button> : null}
+        {estado.tipo === "ok" ? <p style={{ color: "var(--texto-3)" }}>{TIEMPOS.primera}</p> : null}
+        {estado.tipo === "error" ? <p style={{ color: "var(--texto-3)" }}>Si Instagram te muestra un error al conectar, revisa que aceptaste la invitación de evaluador.</p> : null}
+        {estado.tipo === "ok" ? <button className="btn btn-primario" onClick={alTerminar}>Ir a mi panel</button> : null}
+        {estado.tipo === "error" ? (
+          <div className="ig-acciones">
+            <button className="btn btn-primario" disabled={reintentando} onClick={() => void reintentar()}>
+              {reintentando ? "Abriendo Instagram…" : "Volver a intentar"}
+            </button>
+            <button className="btn" disabled={reintentando} onClick={alTerminar}>Ir a mi panel</button>
+          </div>
+        ) : null}
       </div>
     </div>
   );

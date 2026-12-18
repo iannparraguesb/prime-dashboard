@@ -199,7 +199,7 @@ export function Anuncios({ d }: { d: Analisis }) {
           </div>
           <div className="filtro-grupo">
             <span className="filtro-lbl">Ordenar por</span>
-            <select className="control" value={orden} onChange={(e) => setOrden(e.target.value as Orden)}>
+            <select className="control" value={orden} onChange={(e) => setOrden(e.target.value as Orden)} aria-label="Ordenar por">
               {ORDENES.map((o) => <option key={o.v} value={o.v}>{o.t}</option>)}
             </select>
           </div>
