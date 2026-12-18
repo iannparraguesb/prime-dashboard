@@ -113,7 +113,8 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
       {!equipo ? <Bienvenida /> : null}
 
       <div className="dash-main">
-        <ParaHacerHoy tareas={tareas} snapshot={d.snapshot || null} />
+        {/* Con ventas todavia cargando (admin), la tarea de metas no se sabe: no decir "al dia" antes de tiempo. */}
+        <ParaHacerHoy tareas={tareas} snapshot={d.snapshot || null} revisando={admin && (estadoNeg === "cargando")} />
         <div className="kpis dash-kpis">
           <Kpi icono="vista" titulo="Vistas totales" valor={compacto(total(actual, "vistas"))} pie={<Delta actual={total(actual, "vistas")} previo={total(previo, "vistas")} texto="vs anterior" />} />
           <Kpi icono="guardado" titulo="Guardados" valor={compacto(guardados)} pie={<Delta actual={guardados} previo={total(previo, "guardados")} texto="vs anterior" />} />
@@ -272,13 +273,13 @@ function EstadoVentas({ estado, aviso, reintentar, children }: { estado: "cargan
 const ICONO_TAREA: Record<Tarea["id"], NombreIcono> = { "datos-viejos": "reloj", publicar: "calendario", metas: "etiqueta" };
 
 /** Lo que conviene hacer hoy, derivado de los datos (src/lib/tareas.ts). */
-function ParaHacerHoy({ tareas, snapshot }: { tareas: Tarea[]; snapshot: string | null }) {
+function ParaHacerHoy({ tareas, snapshot, revisando = false }: { tareas: Tarea[]; snapshot: string | null; revisando?: boolean }) {
   const n = tareas.length;
   return (
     <section className="card hoy" aria-labelledby="hoy-titulo">
       <div className="hoy-cab">
         <h2 id="hoy-titulo" className="dash-titulo">
-          {n ? `Para hacer hoy · ${n} ${n === 1 ? "cosa" : "cosas"}` : "Estás al día"}
+          {n ? `Para hacer hoy · ${n} ${n === 1 ? "cosa" : "cosas"}` : revisando ? "Para hacer hoy" : "Estás al día"}
         </h2>
         {snapshot ? <span className="hoy-frescura">Datos de Instagram al {fechaCorta(snapshot)}</span> : null}
       </div>
@@ -299,6 +300,8 @@ function ParaHacerHoy({ tareas, snapshot }: { tareas: Tarea[]; snapshot: string 
             </li>
           ))}
         </ol>
+      ) : revisando ? (
+        <p className="hoy-vacio" role="status">Revisando tus pendientes…</p>
       ) : (
         <p className="hoy-vacio">No hay nada pendiente según tus últimos datos. Sigue publicando a tu ritmo.</p>
       )}
