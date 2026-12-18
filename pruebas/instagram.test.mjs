@@ -23,7 +23,7 @@ function simular(respuestas) {
 }
 
 test("sin configuracion completa la conexion queda deshabilitada", () => {
-  assert.throws(() => configuracion({ ...ENV, IG_APP_SECRET: "" }), /todavía no está habilitada/);
+  assert.throws(() => configuracion({ ...ENV, IG_APP_SECRET: "" }), /no está disponible en este momento\. Escríbele al equipo/);
 });
 
 test("la URL de autorizacion pide solo los permisos minimos y lleva el state", () => {

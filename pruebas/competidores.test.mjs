@@ -195,3 +195,33 @@ test("el alumno llega a Espia pero no al resto de lo que es del equipo", async (
   }
   assert.notEqual((await pedir("GET", undefined, "/api/analisis?seccion=competencia")).estado, 403);
 });
+
+// NCE-049: el filtro de dueño va en la URL además de RLS (0018). Si una policy
+// fallara, la lista del equipo y la de cada alumno no se mezclan.
+const lecturasVigiladas = (ll) => ll.filter((l) => l.url.includes("/rest/v1/cuenta_vigilada") && l.metodo === "GET").map((l) => decodeURIComponent(l.url));
+
+test("la lista de Espia se lee con el dueño en la URL: equipo y alumno", async () => {
+  let ll = simular([]);
+  await pedir("GET", undefined);
+  assert.ok(lecturasVigiladas(ll).length > 0);
+  for (const u of lecturasVigiladas(ll)) assert.match(u, /workspace_id=is\.null/, u);
+
+  ll = simular([], { alumno: true });
+  await pedir("GET", undefined);
+  assert.ok(lecturasVigiladas(ll).length > 0);
+  for (const u of lecturasVigiladas(ll)) assert.ok(u.includes(`workspace_id=eq.${WS}`), u);
+});
+
+test("la competencia del analisis usa la lista del dueño, no todas las visibles", async () => {
+  let ll = simular([], { alumno: true });
+  await pedir("GET", undefined, "/api/analisis?seccion=competencia");
+  const delAlumno = lecturasVigiladas(ll).filter((u) => u.includes("activa=is.true"));
+  assert.ok(delAlumno.length > 0, "no leyó la lista activa");
+  for (const u of delAlumno) assert.ok(u.includes(`workspace_id=eq.${WS}`), u);
+
+  ll = simular([]);
+  await pedir("GET", undefined, "/api/analisis?seccion=competencia");
+  const delEquipo = lecturasVigiladas(ll).filter((u) => u.includes("activa=is.true"));
+  assert.ok(delEquipo.length > 0, "no leyó la lista activa");
+  for (const u of delEquipo) assert.match(u, /workspace_id=is\.null/, u);
+});

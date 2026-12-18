@@ -27,7 +27,11 @@ export function configuracion(env) {
     appId: env.IG_APP_ID, secreto: env.IG_APP_SECRET, redirect: env.IG_REDIRECT_URI,
     supabase: (env.SUPABASE_URL || "").replace(/\/+$/, ""), anon: env.SUPABASE_ANON_KEY, servicio: env.SUPABASE_SERVICE_KEY,
   };
-  if (Object.values(c).some((v) => !v)) throw new HttpError(503, "La conexión con Instagram todavía no está habilitada.");
+  // NCE-064: dice a quien recurrir. En desarrollo local esto es lo esperable: las
+  // credenciales de la app de Meta (IG_APP_ID, IG_APP_SECRET, IG_REDIRECT_URI) viven en Vercel.
+  if (Object.values(c).some((v) => !v)) {
+    throw new HttpError(503, "La conexión con Instagram no está disponible en este momento. Escríbele al equipo de Prime Club.");
+  }
   // Opcional: sin token ni repo, la primera sincronizacion espera al cron.
   return { ...c, gh: { token: env.GH_WORKFLOW_TOKEN || "", repo: env.GH_REPO || "", ref: env.GH_WORKFLOW_REF || "main" } };
 }
