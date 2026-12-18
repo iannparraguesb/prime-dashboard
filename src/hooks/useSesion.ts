@@ -53,10 +53,15 @@ export function useSesion(): EstadoSesion {
     if (e) {
       // El mensaje de Supabase viene en ingles y es generico a proposito (no
       // revela si el correo existe). Se traduce sin agregar informacion.
+      // Bloqueada desde Alumnos ("Quitar acceso", migracion 0025). Supabase lo dice solo
+      // despues de validar la clave, asi que no revela si el correo existe.
+      const bloqueada = (e as { code?: string }).code === "user_banned" || /banned/i.test(e.message);
       setError(
-        e.message.toLowerCase().includes("invalid")
-          ? "Correo o clave incorrectos."
-          : `No se pudo entrar: ${e.message}`
+        bloqueada
+          ? "Tu acceso al panel está desactivado. Si crees que es un error, escríbele al equipo de Prime Club."
+          : e.message.toLowerCase().includes("invalid")
+            ? "Correo o clave incorrectos."
+            : `No se pudo entrar: ${e.message}`
       );
     }
     } catch { setError("No se pudo conectar. Revisa tu conexión e inténtalo de nuevo."); }

@@ -134,6 +134,56 @@ export async function registrarAlumno(req, res, env) {
   return json(res, { ok: true }, 201);
 }
 
+// "Para siempre" en la API de Supabase Auth: no hay un valor sin vencimiento.
+const BLOQUEO = "876000h"; // 100 anos
+const ACCESO = {
+  quitar: {
+    rpc: "quitar_acceso_alumno", ban: BLOQUEO,
+    // La base ya corto sus datos: lo que falta es que no pueda entrar. Reintentar es seguro.
+    aMedias: "Le quitamos el acceso a sus datos, pero no pudimos bloquear su inicio de sesión. Vuelve a intentarlo.",
+  },
+  devolver: {
+    rpc: "devolver_acceso_alumno", ban: "none",
+    aMedias: "Reactivamos su panel, pero su cuenta sigue bloqueada para entrar. Vuelve a intentarlo.",
+  },
+};
+
+/** Quitar o devolver el acceso de un alumno (migracion 0025). Primero la base, que
+ *  corta (o reabre) sus datos en la consulta siguiente; despues Supabase Auth, que
+ *  le impide (o le permite) iniciar sesion. Las dos son idempotentes: si la segunda
+ *  falla, reintentar la accion completa termina el trabajo. */
+async function cambiarAcceso(c, res, user, b) {
+  const accion = ACCESO[b.acceso];
+  if (!accion) throw new HttpError(400, "La acción no es válida.");
+  const id = uuid(b.id);
+  let r;
+  try {
+    r = await llamar(c, `/rest/v1/rpc/${accion.rpc}`, { cuerpo: { p_id: id }, jwt: user.jwt });
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw new HttpError(504, "No sabemos si se aplicó el cambio. Recarga la página para ver cómo quedó.");
+  }
+  if (!r.ok) {
+    if (r.texto.includes("sin_cuenta")) throw new HttpError(409, "Ese código no se usó: no hay una cuenta a la que quitarle el acceso. Si no lo van a usar, revócalo.");
+    if (r.texto.includes("cuenta_del_equipo")) throw new HttpError(400, "Esa es una cuenta del equipo: no se administra desde aquí.");
+    falla(r);
+  }
+  const alumno = typeof r.datos === "string" ? r.datos : null;
+  if (!alumno) throw new HttpError(502, accion.aMedias);
+  let ban;
+  try {
+    ban = await llamar(c, `/auth/v1/admin/users/${encodeURIComponent(alumno)}`, {
+      metodo: "PUT", cuerpo: { ban_duration: accion.ban }, servicio: true,
+    });
+  } catch {
+    ban = { ok: false };
+  }
+  // Registro privado (logs del servidor, no los de GitHub): quien hizo que, sin datos del alumno.
+  console.log(JSON.stringify({ evento: "acceso_alumno", accion: b.acceso, invitacion: id, por: user.id, auth: ban.ok }));
+  if (!ban.ok) throw new HttpError(502, accion.aMedias);
+  return json(res, { ok: true });
+}
+
 export async function rutaInvitaciones(req, res, user, env) {
   if (user.rol !== "admin") throw new HttpError(403, "Solo administración puede invitar alumnos.");
   const c = config(env);
@@ -186,6 +236,7 @@ export async function rutaInvitaciones(req, res, user, env) {
     const fila = Array.isArray(r.datos) ? r.datos[0] : r.datos;
     return json(res, { ok: true, codigo, id: fila?.id ?? null, expira_en: fila?.expira_en ?? null }, 201);
   }
+  if (req.method === "PATCH") return await cambiarAcceso(c, res, user, b);
   const r = await llamar(c, "/rest/v1/rpc/revocar_invitacion_alumno", { cuerpo: { p_id: uuid(b.id) }, jwt: user.jwt });
   if (!r.ok) falla(r);
   if (r.datos !== true) throw new HttpError(409, "Ese código ya se usó o ya estaba revocado.");

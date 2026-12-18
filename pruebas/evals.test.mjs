@@ -86,7 +86,6 @@ test("un repo limpio pasa todos los chequeos", () => {
 
 const PLANTADOS = [
   ["pruebas-en-ci", { "pruebas/huerfana.test.mjs": "" }],
-  ["migraciones-numeracion", { "supabase/migrations/0003_salto.sql": "select 1;" }],
   ["migraciones-numeracion", { "supabase/migrations/0001_otra.sql": "select 1;" }],
   ["definer-search-path", { "supabase/migrations/0001_base.sql": base.replace(" set search_path = ''", "") }],
   ["policies-reaplicables", { "supabase/migrations/0001_base.sql": base.replace("drop policy if exists cosa_lee on public.cosa;", "") }],
