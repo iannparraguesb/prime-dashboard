@@ -4,7 +4,7 @@ import { Delta, NADA, NOMBRE_FORMATO, num, compacto, pct } from "../components/u
 import { GraficoBarras } from "../components/GraficoBarras";
 import { MetasMes } from "../components/MetasMes";
 import { Icono, type NombreIcono } from "../components/icons";
-import { Sincronizando } from "../components/states";
+import { SinPublicaciones, Sincronizando } from "../components/states";
 import { useApi } from "../hooks/useApi";
 import { Calendario } from "./Calendario";
 import type { Analisis, FilaCalendario, Numerico } from "../tipos";
@@ -62,11 +62,11 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
   const grafico = useMemo(() => agrupar(actual, dias, ahora), [actual, dias, ahora]);
   const propuesta = d.mesa.propuestas[0];
 
-  if (d.estado_sincronizacion === "en_proceso" && !filas.length) {
+  if (d.estado_sincronizacion && !filas.length) {
     return (
       <div className="lista" style={{ gap: "var(--e5)" }}>
         {!equipo ? <Bienvenida /> : null}
-        <Sincronizando />
+        {d.estado_sincronizacion === "sin_publicaciones" ? <SinPublicaciones /> : <Sincronizando />}
       </div>
     );
   }
@@ -214,6 +214,13 @@ function Bienvenida() {
   const cerrar = () => {
     setVisible(false);
     try { localStorage.setItem(CLAVE_BIENVENIDA, "1"); } catch { /* sin almacenamiento: vuelve a salir la proxima visita */ }
+    // NCE-063: al desaparecer la tarjeta, el foco no puede quedar en <body>.
+    // Va al titulo de la pagina, que es donde sigue la lectura.
+    const titulo = document.querySelector<HTMLElement>(".cabecera h1");
+    if (titulo) {
+      if (!titulo.hasAttribute("tabindex")) titulo.setAttribute("tabindex", "-1");
+      titulo.focus();
+    }
   };
   return (
     <section className="card bienvenida dash-ancho" aria-labelledby="bienvenida-titulo">

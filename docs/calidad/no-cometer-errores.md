@@ -51,6 +51,22 @@ prueba `lote: nota y notas a la vez…`.
 *Origen:* un código de invitación pegado desde WhatsApp con un punto al final daba "código no válido" y el
 alumno pedía otro que no necesitaba (2026-12-12). *Verificación:* prueba de `normalizarCodigo`.
 
+**NCE-008 · Backend · Una respuesta que no hizo lo pedido nunca es 2xx.**
+`json(res, { error })` lleva un estado 4xx o 5xx. "Todavía no hay…" no es un error: va con `vacio: true` (y solo en
+un GET). *Origen:* el GET de un alumno sin Instagram conectado respondía 200 con `{ error }`, y `/api/analisis`
+devolvía "Todavía no hay publicaciones" igual que una falla: la interfaz no podía distinguir un error de una
+espera (ingeniería inversa de Content Capital, 2026-12-18). *Verificación:* chequeo `json-error-con-estado`, que
+lee la llamada completa aunque ocupe varias líneas. Si el estado es una variable (como el `status` de
+`responderError`), el chequeo no puede evaluarlo y lo deja pasar.
+
+**NCE-009 · Backend · Un filtro sobre una columna que crea una migración nueva no se despliega antes de esa
+migración, salvo que el código tolere que la columna falte.**
+PostgREST responde 400 si la URL filtra por una columna que no existe, y la sección entera deja de cargar.
+*Origen:* Espía para alumnos agregó `workspace_id` a `cuenta_vigilada` en 0018. Filtrar por esa columna con
+código desplegado antes de aplicar la migración rompe la lista de competidores del equipo (2026-12-18).
+*Verificación:* revisión manual en el PR: el que agrega el filtro dice qué migración lo habilita y si ya está
+aplicada en producción. Si no lo está, el código cae a un camino que no usa la columna.
+
 ## Base de datos
 
 **NCE-020 · Base de datos · Cambiar los argumentos de una función obliga a dropear la vieja, en una
@@ -141,6 +157,23 @@ solo por la cuenta.**
 no previsto (un alumno que cambió de @) quedaba legible con alcance y guardados (2026-12-12). *Verificación:*
 prueba `aunque una fila propia se cruzara por otro camino…`.
 
+**NCE-049 · Seguridad · Toda lectura de una tabla con dueño lleva el filtro de dueño en la URL, aunque hoy la
+RLS ya acote.**
+Las tablas con dueño son las que tienen `cuenta_id`, `usuario_id` o `workspace_id` según las migraciones (no una
+lista fija), más las tablas hijas y vistas por cuenta, que llegan a la cuenta por join. Vale para
+`traer('tabla', …)`, `si(cond, 'tabla', …)`, `rest('tabla?…')` y un `fetch` directo a `/rest/v1/tabla?…`. Solo
+cuentan como filtro de dueño los operadores positivos: `col=eq.`, `col=in.`, `or=(col.eq.…)` y, para la lista del
+equipo, `workspace_id=is.null`. `neq.`, `like.` y `not.is.null` acotan por tipo, no por dueño. Un `${…}` cuenta
+solo si es una variable cuya definición lleva ese filtro (como `deCuenta`): `post_id=eq.${cuentaId}` filtra otra
+columna. `traer('tabla')` sin consulta lee `select=*` y también falla. *Origen:* `rest('dashboard_tarea?select=*…')` en el GET del plan
+no filtraba por `usuario_id`: la única capa era la RLS, y la lista fija de `consultas-por-cuenta` no veía
+`rest()` ni esa tabla (2026-12-18). En la segunda vuelta, el evaluador de seguridad encontró que la primera
+ampliación dejaba pasar 11 de 13 formas de lectura sin filtro (filtros negativos, `traer` sin consulta, la tabla
+entre backticks, el `fetch` directo de `catalogo` y cualquier `${…}` que nombrara la cuenta). *Verificación:*
+chequeo `consultas-por-cuenta`, ampliado. Una excepción legítima (por ejemplo, la lectura que descubre al dueño)
+se marca con `eval-ok` y su motivo. Límites conocidos, que se revisan a mano: la tabla o el método en una
+variable (`rest(recurso, { metodo })`) y las vistas nuevas por cuenta que no estén en la lista del chequeo.
+
 **NCE-046 · Seguridad · El repo es público y los logs de GitHub Actions también: ningún script imprime el @,
 las métricas, la demografía ni los cuerpos de error de un alumno.**
 *Origen:* `ig_alumnos.py` imprimía el @ de cada alumno y hasta 400 caracteres de su demografía en logs que
@@ -185,6 +218,35 @@ lo anuncia (2026-12-12). *Verificación:* revisión manual.
 **NCE-064 · Interfaz · Todo error dice qué hacer, y si manda a "revisar" algo, ese algo se recarga.**
 *Origen:* el error de lote decía "revisa la lista", pero la tabla no se recargaba y mostraba datos viejos
 (2026-12-12). *Verificación:* revisión manual.
+
+**NCE-067 · Interfaz · Todo indicador de foco llega a 3:1 contra los fondos de los dos temas.**
+*Origen:* el `:focus-visible` global usaba `--prime-gold-pale` (#fde6a8), que da 1,19:1 sobre el lienzo claro, y
+los campos usaban `--prime-gold-bright` (1,37:1): con teclado no se veía dónde estaba el foco (2026-12-18).
+*Verificación:* chequeo `ui-contraste-foco`. Resuelve los tokens de `src/theme.css` por tema (`:root`, más
+`:root[data-theme="dark"]` o `:root:not([data-theme="dark"])`) y mide el color de `outline`, `border` y
+`box-shadow` de cada regla `:focus-visible` o `:focus-within` contra `--bg`, `--superficie` y
+`--superficie-alta`. Lo que no puede resolver (`color-mix`, `currentColor`, transparencias) aparece como aviso,
+no como falla: revísalo a mano.
+*Ampliación (2026-12-18, evaluador de interfaz):* una regla de foco con `outline: none` (o `0`) y sin otro
+indicador (borde, sombra, fondo o subrayado) también falla: anular el foco sin reemplazo es peor que un foco de
+poco contraste, y antes pasaba sin falla ni aviso. Si el reemplazo es un fondo o un subrayado, el chequeo avisa
+para que revises el contraste a mano.
+
+**NCE-068 · Interfaz · "Todavía no hay" no es un error, y "esperando la primera sincronización" no es "no hay
+publicaciones".**
+*Origen:* `/api/analisis` respondía `{ error: "Todavía no hay publicaciones…" }` y la interfaz le mostraba un error
+a un alumno recién conectado, al que solo le faltaba esperar (2026-12-18). *Verificación:* chequeo
+`ui-vacio-no-es-error` (en `server.mjs` y `backend/`, un `error: "Todavía…"` sin `vacio: true` en el mismo objeto
+falla) y prueba de `clasificar()` en `pruebas/vacios.test.mjs`.
+
+**NCE-069 · Interfaz · Agregar un valor a un tipo unión obliga a revisar cada comparación con sus literales.**
+TypeScript no avisa cuando `estado === "vacio"` deja de cubrir un caso nuevo: el valor nuevo cae en silencio en la
+rama por defecto. *Origen:* `estado_sincronizacion` ganó `"sin_publicaciones"`, pero `Piezas.tsx` e
+`Historias.tsx` seguían comparando con `=== "en_proceso"`: el alumno veía "No hay publicaciones con estos
+filtros" y `tsc` pasaba. Lo encontró el evaluador de interfaz (2026-12-18). *Verificación:* revisión manual
+(busca el tipo y cada `=== "…"` sobre él). Cuando exista un helper único en `src/lib/` que clasifique el estado
+(con un `switch` y `const _: never = x`), las vistas lo usan a él y no comparan literales, y entonces se agrega
+el chequeo `ui-estado-sincronizacion-unico`.
 
 ## Proceso
 

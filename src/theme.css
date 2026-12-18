@@ -166,7 +166,9 @@ a {
     color var(--transicion), transform var(--transicion), opacity var(--transicion);
 }
 :focus-visible {
-  outline: 2px solid var(--prime-gold-pale);
+  /* --acento cambia por tema y pasa 3:1 contra el lienzo en los dos (NCE-067).
+     El dorado palido (#fde6a8) daba 1,19:1 en el tema claro: el foco no se veia. */
+  outline: 2px solid var(--acento);
   outline-offset: 2px;
   border-radius: var(--radio-sm);
 }
@@ -559,7 +561,8 @@ th.n {
   font-size: 12.5px;
   background: #000;
   border: 1px solid var(--linea-fuerte);
-  color: var(--acento-claro);
+  /* El fondo es negro en los dos temas: --acento-claro daba 3,5:1 en el claro. */
+  color: var(--prime-gold-bright);
   padding: var(--e3) var(--e4);
   border-radius: var(--radio-sm);
   user-select: all;
@@ -874,8 +877,8 @@ textarea.control {
 }
 .control:focus-visible {
   outline: none;
-  border-color: var(--prime-gold-bright);
-  box-shadow: 0 0 0 1px var(--prime-gold-bright);
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px var(--acento);
 }
 select.control {
   cursor: pointer;
@@ -2433,8 +2436,8 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
 }
 .pipe-mover select:focus-visible {
   outline: none;
-  border-color: var(--prime-gold-bright);
-  box-shadow: 0 0 0 1px var(--prime-gold-bright);
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px var(--acento);
 }
 .pipe-sr,
 .sr-only {
@@ -2700,8 +2703,8 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
 .vmano-campo select:focus-visible,
 .vmano-campo textarea:focus-visible {
   outline: none;
-  border-color: var(--prime-gold-bright);
-  box-shadow: 0 0 0 1px var(--prime-gold-bright);
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px var(--acento);
 }
 .vmano-campo small { font-size: 11px; line-height: 1.4; color: var(--texto-3); }
 .vmano-monto-fila {
@@ -2930,8 +2933,8 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
 .ficha-campo select:focus-visible,
 .ficha-nota-nueva textarea:focus-visible {
   outline: none;
-  border-color: var(--prime-gold-bright);
-  box-shadow: 0 0 0 1px var(--prime-gold-bright);
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px var(--acento);
 }
 .ficha-campo input:disabled,
 .ficha-campo select:disabled { opacity: 0.6; cursor: not-allowed; }

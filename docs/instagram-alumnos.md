@@ -76,9 +76,10 @@ momento. Su lista es suya: no ve la de Leo ni la de otro alumno, y nadie ve la s
 | Ingesta | `ingesta/tools/ig_competencia.py` (`competencia.yml` al agregar, `sync-diario.yml` a diario) |
 | Pruebas | `pruebas/espia-alumnos-db.test.mjs` (PGlite), `pruebas/competidores.test.mjs` |
 
-**Para activarlo:** aplicar 0018 en el editor SQL de Supabase. Se puede aplicar antes o después del deploy:
-para el equipo no cambia nada, y mientras falte, Espía le responde al alumno "Estamos activando Espía para tu
-cuenta" en vez de dejarlo escribir. El análisis inmediato necesita `GH_WORKFLOW_TOKEN` y `GH_REPO` en Vercel
+**Para activarlo:** aplicar 0018 en el editor SQL de Supabase **antes** del deploy. Desde la Fase 0
+(2026-12-18) el servidor filtra `cuenta_vigilada` por `workspace_id` en la URL (NCE-049), y esa columna la crea
+0018: sin ella, Espía del equipo responde 502. En producción ya está aplicada (comprobado el 2026-12-18: Espía del
+equipo carga con el filtro `workspace_id=is.null`). El análisis inmediato necesita `GH_WORKFLOW_TOKEN` y `GH_REPO` en Vercel
 (los mismos que ya usa Leo); sin ellos la cuenta espera a la sincronización diaria.
 
 ## Piloto con alumnos testers (app de Meta en modo desarrollo)
