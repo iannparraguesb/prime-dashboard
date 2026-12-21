@@ -73,14 +73,16 @@ export function Vacio({
   detalle,
   comando,
   onReintentar,
+  reintentando = false,
 }: {
   titulo: string;
   detalle?: string;
   comando?: string;
   onReintentar?: () => void;
+  reintentando?: boolean;
 }) {
   return (
-    <div className="card estado" data-tipo="vacio">
+    <div className="card estado" data-tipo="vacio" role="status">
       <div className="estado-icono">
         <Icono nombre="vacio" size={20} />
       </div>
@@ -88,14 +90,14 @@ export function Vacio({
       {detalle ? <p>{detalle}</p> : null}
       {comando ? (
         <>
-          <p>Corre esto desde la raiz del repo:</p>
+          <p>Para cargarlos, corre esto desde la raíz del repo:</p>
           <code className="comando">{comando}</code>
         </>
       ) : null}
       {onReintentar ? (
-        <button className="btn" onClick={onReintentar}>
+        <button className="btn" onClick={onReintentar} disabled={reintentando} aria-busy={reintentando}>
           <Icono nombre="refrescar" size={14} />
-          Volver a comprobar
+          {reintentando ? "Comprobando…" : "Volver a comprobar"}
         </button>
       ) : null}
     </div>
@@ -128,6 +130,21 @@ export function Sincronizando({ detalle }: { detalle?: string }) {
       <p>Estamos trayendo tus publicaciones de Instagram por primera vez. {TIEMPOS.primera}</p>
       {detalle ? <p>{detalle}</p> : null}
       <p>{TIEMPOS.demora}</p>
+    </div>
+  );
+}
+
+/** Ya sincronizo y la cuenta no tiene publicaciones. No es una espera: decir
+ *  "dentro de las proximas horas" seria falso para siempre (NCE-068). */
+export function SinPublicaciones() {
+  return (
+    <div className="card estado" data-tipo="vacio" role="status">
+      <div className="estado-icono">
+        <Icono nombre="vacio" size={20} />
+      </div>
+      <h3>Todavía no hay publicaciones en tu cuenta</h3>
+      <p>Tu Instagram ya está conectado, pero no encontramos publicaciones. Cuando publiques en tu feed (un reel, un carrusel o una foto), aparece acá después de la próxima sincronización.</p>
+      <p>{TIEMPOS.conectado}</p>
     </div>
   );
 }
@@ -172,6 +189,7 @@ export function Vista<T extends object>({
         detalle={estado.aviso.detalle}
         comando={estado.aviso.comando}
         onReintentar={estado.recargar}
+        reintentando={estado.cargando}
       />
     );
   }

@@ -436,9 +436,12 @@ function faltaConfig() {
 /** `cuentaId` es SIEMPRE una cuenta exacta: la de Leo para el equipo, la propia
  *  para un alumno. Nunca "todo lo que no sea competencia": con alumnos eso
  *  mezclaria sus publicaciones en el panel de Leo. */
-async function construirAnalisis(jwt, seccion = "completo", cuentaId) {
+async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceId = null) {
   if (!cuentaId) throw new HttpError(500, "Falta la cuenta a analizar.");
   const deCuenta = `cuenta_id=eq.${encodeURIComponent(cuentaId)}`;
+  // NCE-049: la lista de Espia es del equipo (workspace nulo) o de un alumno.
+  // El filtro va en la URL ademas de RLS (0018), para no mezclar listas.
+  const deWorkspace = workspaceId ? `workspace_id=eq.${uuid(workspaceId)}` : "workspace_id=is.null";
   const necesita = (...secciones) => seccion === "completo" || secciones.includes(seccion);
   const si = (activa, recurso, consulta = "select=*") => activa ? traer(recurso, consulta, jwt) : Promise.resolve([]);
   const sinConfig = faltaConfig();
@@ -518,14 +521,14 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId) {
     si(necesita("historias", "calendario", "resumen"), "historia", `select=*&${deCuenta}`),
     si(necesita("historias", "calendario", "resumen"), "historia_metrica", `select=*,historia!inner(cuenta_id)&historia.${deCuenta}&order=fecha_snapshot.desc,historia_id.asc`),
     si(necesita("competencia"), "cuenta", "select=id,username,es_propia"),
-    si(necesita("competencia"), "pieza", "select=post_id,cuenta_id,permalink,fecha_publicacion,formato,primera_linea,thumb_path&cuenta_id=like.externa:*"),
-    si(necesita("competencia"), "v_pieza_ultima", "select=post_id,likes,comentarios,fecha_snapshot,pieza!inner(cuenta_id)&pieza.cuenta_id=like.externa:*"),
-    si(necesita("competencia"), "cuenta_metrica", "select=cuenta_id,seguidores,publicaciones,fecha_snapshot&cuenta_id=like.externa:*&order=fecha_snapshot.desc,cuenta_id"),
+    si(necesita("competencia"), "pieza", "select=post_id,cuenta_id,permalink,fecha_publicacion,formato,primera_linea,thumb_path&cuenta_id=like.externa:*"), // eval-ok: consultas-por-cuenta cuentas externas de competidores: se leen todas a proposito y se filtran por la lista activa del dueño en construirCompetencia; leer en dos pasos (in.(…)) queda en el backlog por MAX_FILAS
+    si(necesita("competencia"), "v_pieza_ultima", "select=post_id,likes,comentarios,fecha_snapshot,pieza!inner(cuenta_id)&pieza.cuenta_id=like.externa:*"), // eval-ok: consultas-por-cuenta cuentas externas de competidores: se leen todas a proposito y se filtran por la lista activa del dueño en construirCompetencia; leer en dos pasos (in.(…)) queda en el backlog por MAX_FILAS
+    si(necesita("competencia"), "cuenta_metrica", "select=cuenta_id,seguidores,publicaciones,fecha_snapshot&cuenta_id=like.externa:*&order=fecha_snapshot.desc,cuenta_id"), // eval-ok: consultas-por-cuenta cuentas externas de competidores: se leen todas a proposito y se filtran por la lista activa del dueño en construirCompetencia; leer en dos pasos (in.(…)) queda en el backlog por MAX_FILAS
     si(necesita("anuncios"), "v_anuncio", "select=*"),
     si(necesita("anuncios"), "v_campana", "select=*"),
     // Quitar un competidor lo desactiva: sus piezas siguen en la base, pero
     // Espia y las ideas solo muestran los activos.
-    si(necesita("competencia"), "cuenta_vigilada", "select=username&activa=is.true&order=username"),
+    si(necesita("competencia"), "cuenta_vigilada", `select=username&activa=is.true&${deWorkspace}&order=username`),
   ]);
 
   // n_total son las piezas DENTRO DE LA VENTANA de analisis (config.ventana_meses).
@@ -611,8 +614,10 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId) {
         estado_sincronizacion: 'en_proceso',
       };
     }
+    // NCE-068: "todavia no hay" es un vacio, no un error.
     return {
       error: "Todavía no hay publicaciones disponibles para esta cuenta. Contacta al equipo si acabas de conectar Instagram.",
+      vacio: true,
     };
   }
 
@@ -1043,9 +1048,10 @@ async function construirNegocio(jwt, deCuenta) {
   ]);
   if (!gasto.length && !agendas.length && !llamadas.length) {
     return {
-      error: "Todavia no se cargaron datos de negocio.",
-      comando: "python3 tools/finanzas_a_supabase.py",
-      detalle: "Se corre desde el workspace Prime club, con la migracion 0011_negocio.sql aplicada.",
+      error: "Todavía no se cargaron datos de negocio.",
+      vacio: true,
+      comando: "python3 ingesta/tools/finanzas_a_supabase.py",
+      detalle: "Requiere la migración 0011_negocio.sql aplicada.",
     };
   }
 
@@ -1269,7 +1275,8 @@ async function rest(recurso, { metodo = "GET", cuerpo = null, jwt, prefer } = {}
  *  RLS ya entrega solo la propia (0018); el filtro repite la regla aca para que
  *  una policy mal puesta no mezcle listas en silencio. */
 async function listarCompetidores(jwt, workspaceId = null) {
-  const r = await rest("cuenta_vigilada?select=*&order=agregada_en.desc", { jwt });
+  const deWorkspace = workspaceId ? `workspace_id=eq.${uuid(workspaceId)}` : "workspace_id=is.null";
+  const r = await rest(`cuenta_vigilada?select=*&${deWorkspace}&order=agregada_en.desc,id.asc`, { jwt });
   if (!r.ok) {
     throw new HttpError(502, "No se pudo leer la lista de competidores.");
   }
@@ -1365,6 +1372,7 @@ async function identidad(req) {
   // limita a su workspace. El registro abierto de Supabase esta desactivado:
   // todo usuario autenticado fuera del equipo lo creo un admin o entro con un
   // codigo de invitacion de un solo uso (backend/registro.mjs).
+  // eval-ok: consultas-por-cuenta esta lectura descubre la conexion (y con ella el workspace) del alumno: todavia no hay dueño con que filtrar, y RLS la acota a la suya
   const conexiones = await traer("instagram_conexion",
     "select=id,instagram_user_id,username,estado,token_expira_en,ultima_sincronizacion,ultimo_error_publico,actualizado_en&order=actualizado_en.desc", jwt);
   const vigente = conexiones.find((c) => ["activa", "vencida", "error"].includes(c.estado)) ?? null;
@@ -1375,6 +1383,25 @@ async function identidad(req) {
 // ideas, el plan, anuncios y ventas son del equipo.
 const SECCIONES_ALUMNO = new Set(["resumen", "calendario", "piezas", "historias", "competencia", "audiencia"]);
 const RUTAS_ALUMNO = new Set(["/api/salud", "/api/analisis", "/api/catalogo", "/api/cabecera", "/api/competidores"]);
+
+/** Estado de la sincronizacion que ve el alumno (NCE-068): "esperando la
+ *  primera sincronizacion" no es "no hay publicaciones". Si la conexion ya
+ *  sincronizo y no trajo piezas, prometer "en las proximas horas" es falso para
+ *  siempre. Con el token vencido o con error tampoco se dice "esta conectado":
+ *  el aviso global ya le pide reconectar. Publicaciones e Historias no pasan por
+ *  el analisis completo, asi que se pregunta si la cuenta tiene alguna pieza. */
+async function estadoDelAlumno(d, seccion, user) {
+  if (!d.estado_sincronizacion && (seccion === "piezas" || seccion === "historias")) {
+    const hay = await traer("pieza", `select=post_id&cuenta_id=eq.${encodeURIComponent(user.cuentaId)}&limit=1`, user.jwt);
+    if (!hay.length) d.estado_sincronizacion = "en_proceso";
+  }
+  if (d.estado_sincronizacion === "en_proceso" && user.conexion?.ultima_sincronizacion) {
+    if (user.conexion.estado === "activa") d.estado_sincronizacion = "sin_publicaciones";
+    else delete d.estado_sincronizacion;
+  }
+  // Comandos de terminal y rutas internas son para el equipo: nunca para un alumno.
+  delete d.comando; delete d.detalle;
+}
 
 function yo(user) {
   const c = user.conexion;
@@ -1435,7 +1462,11 @@ async function atender(req, res) {
     // Un alumno solo llega a su contenido y a su Espia. Todo lo demas es del equipo.
     if (!RUTAS_ALUMNO.has(url.pathname)) throw new HttpError(403, "Esta sección es del equipo de Prime Club.");
     if (url.pathname === "/api/analisis" && !SECCIONES_ALUMNO.has(url.searchParams.get("seccion") || "")) throw new HttpError(403, "Esta sección es del equipo de Prime Club.");
-    if (!cuentaId) return json(res, { error: "Conecta tu Instagram para ver tus datos." });
+    if (!cuentaId) {
+      // NCE-008: una escritura que no se hizo nunca es 2xx. Leer sin cuenta es un vacio.
+      if (req.method !== "GET") throw new HttpError(409, "Conecta tu Instagram antes de hacer cambios.");
+      return json(res, { error: "Conecta tu Instagram para ver tus datos.", vacio: true });
+    }
   } else if (!cuentaId) {
     throw new HttpError(503, "No se encontró la cuenta principal.");
   }
@@ -1447,7 +1478,10 @@ async function atender(req, res) {
     // Ingresos y nombres de prospectos: solo admin. RLS ya lo impide; esto
     // evita que otro rol reciba un panel vacio que parezca "cero ventas".
     if (seccion === "negocio" && user.rol !== "admin") throw new HttpError(403, "Esta sección es solo para administración.");
-    const d = await construirAnalisis(jwt, seccion, cuentaId);
+    // Espia de un alumno: su propia lista de competidores, no la del equipo.
+    const workspaceId = user.tipo === "alumno" && seccion === "competencia" ? await workspaceEspia(jwt) : null;
+    const d = await construirAnalisis(jwt, seccion, cuentaId, workspaceId);
+    if (user.tipo === "alumno" && !d.error) await estadoDelAlumno(d, seccion, user);
     if (seccion === "negocio") return json(res, d);
     if (!d.error && seccion !== "completo") {
       if (seccion === "resumen") {
@@ -1456,6 +1490,9 @@ async function atender(req, res) {
         const corte = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
         const corteHist = new Date(Date.now() - 180 * 86_400_000).toISOString().slice(0, 10);
         d.rankings.todas = [];
+        // "Para hacer hoy" necesita la ultima publicacion aunque tenga mas de 180 dias:
+        // sin ella, quien lleva meses sin publicar veria "Estas al dia".
+        d.ultima_publicacion = d.calendario.reduce((m, p) => (p.fecha && (!m || p.fecha > m) ? p.fecha : m), null);
         d.calendario = d.calendario.filter(p => p.fecha >= corteHist).map(p => p.fecha >= corte
           ? { id: p.id, fecha: p.fecha, permalink: p.permalink, formato: p.formato, thumb: p.thumb,
               primera_linea: p.primera_linea.slice(0, 90), alcance: p.alcance, vistas: p.vistas, guardados: p.guardados,
@@ -1569,7 +1606,10 @@ async function catalogo(params, jwt, cuentaId) {
 
 async function plan(req, res, {jwt, id}) {
   if (req.method === 'GET') {
-    const r = await rest('dashboard_tarea?select=*&archivada=is.false&order=fecha.asc.nullslast,creado_en.desc&limit=200', {jwt});
+    // NCE-049: filtro de dueno explicito ademas de RLS. Si mañana existe una
+    // policy de lectura para otro rol, el plan de cada uno no se mezcla.
+    // NCE-002: el orden termina en una clave unica.
+    const r = await rest(`dashboard_tarea?select=*&usuario_id=eq.${id}&archivada=is.false&order=fecha.asc.nullslast,creado_en.desc,id.asc&limit=200`, {jwt});
     comprobarEscritura(r);
     return json(res, { filas: r.datos });
   }

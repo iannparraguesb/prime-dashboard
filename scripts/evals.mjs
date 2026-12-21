@@ -60,6 +60,83 @@ function etiquetaJsx(texto, desde) {
 
 // SQL sin comentarios, conservando saltos de linea para que los numeros de linea sigan valiendo.
 const sinComentarios = (sql) => sql.replace(/--[^\n]*/g, (m) => " ".repeat(m.length));
+// Lo mismo para CSS: /* ... */ se vuelve espacios, pero los saltos de linea quedan.
+const cssSinComentarios = (css) => css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+
+// Desde un "(", "{" o "[" de codigo JS hasta su cierre, saltando strings y comentarios.
+// Devuelve los argumentos (o propiedades) de primer nivel, partidos por comas.
+// Sirve para llamadas que ocupan varias lineas: json(res, {\n error: "a, b" \n}, 404).
+function argumentos(texto, iAbre) {
+  const cierre = { "(": ")", "{": "}", "[": "]" };
+  const pila = [];
+  const args = [];
+  let desde = iAbre + 1;
+  for (let i = iAbre; i < texto.length; i++) {
+    const c = texto[i];
+    if (c === '"' || c === "'" || c === "`") {
+      for (i++; i < texto.length && texto[i] !== c; i++) if (texto[i] === "\\") i++;
+    } else if (c === "/" && texto[i + 1] === "/") {
+      i = texto.indexOf("\n", i);
+      if (i < 0) break;
+    } else if (c === "/" && texto[i + 1] === "*") {
+      i = texto.indexOf("*/", i + 2) + 1;
+      if (i <= 0) break;
+    } else if (cierre[c]) {
+      pila.push(cierre[c]);
+    } else if (c === ")" || c === "}" || c === "]") {
+      pila.pop();
+      if (!pila.length) {
+        if (texto.slice(desde, i).trim()) args.push(texto.slice(desde, i));
+        return { args, fin: i };
+      }
+    } else if (c === "," && pila.length === 1) {
+      args.push(texto.slice(desde, i));
+      desde = i + 1;
+    }
+  }
+  return { args, fin: texto.length };
+}
+
+// La "{" del objeto literal que contiene la posicion `i` (camina hacia atras contando llaves).
+function llaveQueAbre(texto, i) {
+  for (let nivel = 0; i >= 0; i--) {
+    if (texto[i] === "}") nivel++;
+    else if (texto[i] === "{" && nivel-- === 0) return i;
+  }
+  return -1;
+}
+
+// Contraste WCAG 2.x entre dos colores [r, g, b] (0-255).
+function contraste(a, b) {
+  const lum = ([r, g, bl]) => [r, g, bl]
+    .map((v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
+    .reduce((s, c, k) => s + c * [0.2126, 0.7152, 0.0722][k], 0);
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+// Colores opacos de un valor CSS ya resuelto. null = no evaluable (color-mix, currentColor,
+// transparencias, un var() sin definir...): el chequeo lo avisa, pero no falla por eso.
+function coloresCss(valor) {
+  if (/color-mix|currentcolor|transparent|inherit|\u0000|\b(hsla?|hwb|lab|lch|oklab|oklch|color)\(/i.test(valor)) return null;
+  const NOMBRES = { white: [255, 255, 255], black: [0, 0, 0] };
+  const salida = [];
+  for (const m of valor.matchAll(/#([0-9a-f]{3,8})\b|rgba?\(([^)]*)\)|\b(white|black)\b/gi)) {
+    if (m[3]) { salida.push(NOMBRES[m[3].toLowerCase()]); continue; }
+    if (m[1]) {
+      let h = m[1];
+      if (h.length === 3 || h.length === 4) h = [...h].map((c) => c + c).join("");
+      if (h.length !== 6 && h.length !== 8) return null;
+      if (h.length === 8 && h.slice(6) !== "ff") return null; // con transparencia
+      salida.push([0, 2, 4].map((k) => parseInt(h.slice(k, k + 2), 16)));
+      continue;
+    }
+    const partes = m[2].split(/[\s,/]+/).filter(Boolean);
+    if (partes.length > 3 && parseFloat(partes[3]) * (partes[3].endsWith("%") ? 0.01 : 1) < 1) return null;
+    salida.push(partes.slice(0, 3).map((p) => p.endsWith("%") ? parseFloat(p) * 2.55 : parseFloat(p)));
+  }
+  return salida.length ? salida : null;
+}
 
 const migraciones = existsSync(MIG) ? readdirSync(MIG).filter((f) => f.endsWith(".sql")).sort() : [];
 const sql = Object.fromEntries(migraciones.map((f) => [f, readFileSync(join(MIG, f), "utf8")]));
@@ -274,7 +351,11 @@ const CHEQUEOS = [
         for (const [nombre, contenido, que] of patrones) {
           if (nombre && nombre.test(ruta.split("/").pop())) fallas.push({ archivo: ruta, detalle: que });
         }
-        if (!existsSync(join(RAIZ, ruta)) || statSync(join(RAIZ, ruta)).size > 2_000_000) continue;
+        // Un enlace a una carpeta (p. ej. node_modules enlazado en otro worktree) no es
+        // un archivo: leerlo tumbaba el chequeo entero con EISDIR.
+        if (!existsSync(join(RAIZ, ruta))) continue;
+        const info = statSync(join(RAIZ, ruta));
+        if (!info.isFile() || info.size > 2_000_000) continue;
         const texto = readFileSync(join(RAIZ, ruta), "utf8");
         for (const [, contenido, que] of patrones) {
           if (!contenido) continue;
@@ -291,20 +372,244 @@ const CHEQUEOS = [
   {
     id: "consultas-por-cuenta",
     area: "seguridad",
-    titulo: "Las consultas a tablas por cuenta llevan filtro de cuenta",
+    titulo: "Toda lectura de una tabla con dueño lleva el filtro de dueño en la URL (traer, si, rest y fetch)",
     // Error de 2026-12-11: historia_metrica y pieza_pilar se pedian para todas las
     // cuentas visibles. RLS impedia la fuga, pero con muchos alumnos chocaba con
     // MAX_FILAS y cortaba datos sin aviso. El filtro explicito es la segunda capa.
+    // NCE-049 (2026-12-18): la lista fija no veia rest('dashboard_tarea?…') sin
+    // usuario_id. Ahora las tablas con dueño salen de las migraciones.
+    // Segunda vuelta (evaluador de seguridad, 2026-12-18): no veia neq./like. como
+    // "no filtro", traer("t") sin consulta, la tabla entre backticks ni el fetch directo
+    // a /rest/v1, y aceptaba cualquier ${…} que nombrara la cuenta.
     correr() {
-      const TABLAS = "historia|historia_metrica|pieza|pieza_metrica|pieza_pilar|v_pieza_ultima|v_pieza_ranking|cuenta_metrica|audiencia_snapshot|v_base_formato|v_pilar_rendimiento|v_efecto_palabra_clave";
-      const re = new RegExp(`["'](${TABLAS})["']\\s*,\\s*(\`[^\`]*\`|"[^"]*"|'[^']*')`, "g");
+      // Tablas con columna de dueño, segun las migraciones (create table y add column).
+      const DUENOS = ["cuenta_id", "usuario_id", "workspace_id"];
+      const conDueno = new Map(); // tabla -> Set de columnas de dueño
+      const anotar = (tabla, col) => {
+        const [esquema, nombre] = tabla.includes(".") ? tabla.split(".") : ["public", tabla];
+        if (esquema !== "public") return; // private no se expone por la API
+        if (!conDueno.has(nombre)) conDueno.set(nombre, new Set());
+        conDueno.get(nombre).add(col);
+      };
+      for (const f of migraciones) {
+        const texto = sqlLimpio[f];
+        for (const m of texto.matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?([\w."]+)\s*\(/gi)) {
+          const { args } = argumentos(texto, m.index + m[0].length - 1);
+          for (const a of args) {
+            const col = /^\s*"?(\w+)"?\s+\w/.exec(a)?.[1]?.toLowerCase();
+            if (DUENOS.includes(col)) anotar(m[1].replaceAll('"', "").toLowerCase(), col);
+          }
+        }
+        for (const m of texto.matchAll(/alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?([\w."]+)([^;]*)/gi)) {
+          for (const c of m[2].matchAll(/add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?"?(\w+)"?/gi)) {
+            if (DUENOS.includes(c[1].toLowerCase())) anotar(m[1].replaceAll('"', "").toLowerCase(), c[1].toLowerCase());
+          }
+        }
+      }
+      // Tablas hijas y vistas por cuenta: no tienen la columna (llegan a ella por join),
+      // asi que no salen de las migraciones. El filtro va como `pieza.${deCuenta}`.
+      for (const t of ["historia_metrica", "pieza_metrica", "pieza_pilar", "v_pieza_ultima", "v_pieza_ranking", "v_base_formato", "v_pilar_rendimiento", "v_efecto_palabra_clave"]) {
+        if (!conDueno.has(t)) conDueno.set(t, new Set(["cuenta_id"]));
+      }
+      if (!conDueno.size) return [];
+      // Filtro de dueño = operador positivo sobre la columna del dueño: `col=eq.`, `col=in.`
+      // (tambien `pieza.col=eq.`), `or=(col.eq.…)` y, para la lista del equipo,
+      // `workspace_id=is.null`. `neq.`, `like.` o `not.is.null` acotan por tipo, no por dueño.
+      // Una interpolacion cuenta solo si es una variable cuya definicion lleva ese filtro
+      // (`${deCuenta}`), no cualquier `${…}` que nombre la cuenta: `post_id=eq.${cuentaId}` filtra otra columna.
+      const literal = (txt, col) => {
+        const ops = col === "workspace_id" ? "eq\\.|in\\.|is\\.null" : "eq\\.|in\\.";
+        return new RegExp(`(?<![\\w])${col}=(${ops})`).test(txt) || new RegExp(`(?<![\\w])or=\\([^&]*?(?<![\\w])${col}\\.(eq|in)\\.`).test(txt);
+      };
+      // Definiciones `const x = …` del archivo. Un URLSearchParams({ col: "eq.…" }) se lee como col=eq.…
+      const definiciones = (texto) => [...texto.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*([^;\n]+)/g)].map((m) => ({
+        nombre: m[1], indice: m.index,
+        valor: /URLSearchParams/.test(m[2]) ? m[2].replace(/\b(\w+)\s*:\s*["'`]?/g, "$1=") : m[2],
+      }));
+      // La definicion mas cercana antes de `indice` (no hay alcance real: es una aproximacion).
+      const definicion = (defs, nombre, indice) => defs.filter((d) => d.nombre === nombre && d.indice < indice).pop();
+      const filtra = (txt, cols, defs, indice, prof = 0) => [...cols].some((col) => literal(txt, col)) ||
+        (prof < 3 && [...txt.matchAll(/\$\{\s*(\w+)\s*\}/g)].some((m) => {
+          const d = definicion(defs, m[1], indice);
+          return d && filtra(d.valor, cols, defs, d.indice, prof + 1);
+        }));
+      // Un argumento de texto fijo ("…", '…' o `…`); null si es una variable o una expresion.
+      const textoFijo = (arg) => {
+        const t = (arg ?? "").trim();
+        const m = /^(["'`])([\s\S]*)\1$/.exec(t);
+        return m && !(m[1] !== "`" && m[2].includes(m[1])) ? m[2] : null;
+      };
+      const fallas = [];
+      const fallar = (ruta, texto, indice, tabla, por = "sin filtro") => {
+        const linea = lineaDe(texto, indice);
+        if (!excepcion(texto, linea, this.id)) fallas.push({ archivo: ruta, linea, detalle: `${tabla} ${por} de ${[...conDueno.get(tabla)].join(" ni ")} en la URL: trae las filas de todos los dueños visibles (RLS es la unica capa)` });
+      };
+      // Limites conocidos (no se revisan): tabla o metodo en una variable (rest(recurso, { metodo })),
+      // consultas armadas en otra funcion, y vistas nuevas por cuenta que no esten en la lista de arriba.
+      for (const ruta of ["server.mjs", ...archivos("backend", [".mjs", ".js"]), ...archivos("api", [".mjs", ".js"])].filter((r) => existsSync(join(RAIZ, r)))) {
+        const texto = leer(ruta);
+        const defs = definiciones(texto);
+        const revisar = (indice, tabla, consulta) => {
+          if (!tabla || !conDueno.has(tabla)) return;
+          const cols = conDueno.get(tabla);
+          if (consulta === undefined) return fallar(ruta, texto, indice, tabla, "sin consulta (select=* por defecto), sin filtro");
+          const fija = textoFijo(consulta);
+          if (fija !== null) { if (!filtra(fija, cols, defs, indice)) fallar(ruta, texto, indice, tabla); return; }
+          const variable = /^\s*(\w+)\s*$/.exec(consulta)?.[1];
+          const d = variable && definicion(defs, variable, indice);
+          if (!d || !filtra(d.valor, cols, defs, d.indice)) fallar(ruta, texto, indice, tabla, `con la consulta en ${variable ? `la variable ${variable}` : "una expresion"}, sin filtro visible`);
+        };
+        // traer("tabla", consulta?, jwt) y si(cond, "tabla", consulta?)
+        for (const m of texto.matchAll(/\b(traer|si)\(/g)) {
+          if (/(function\s+|\.)$/.test(texto.slice(Math.max(0, m.index - 10), m.index))) continue;
+          const { args } = argumentos(texto, m.index + m[1].length);
+          const k = m[1] === "si" ? 1 : 0;
+          const tabla = textoFijo(args[k]);
+          if (tabla === null || !/^\w+$/.test(tabla)) continue; // tabla dinamica: limite conocido
+          revisar(m.index, tabla, args[k + 1]);
+        }
+        // rest("tabla?…", { … }) y fetch(`…/rest/v1/tabla?…`): solo lecturas (sin metodo, o GET).
+        for (const m of texto.matchAll(/\b(rest|fetch)\(/g)) {
+          if (/(function\s+|\.)$/.test(texto.slice(Math.max(0, m.index - 10), m.index))) continue;
+          const { args } = argumentos(texto, m.index + m[1].length);
+          const url = textoFijo(args[0]);
+          if (url === null) continue; // URL dinamica: limite conocido
+          const partes = m[1] === "rest" ? /^(\w+)(?:\?([\s\S]*))?$/.exec(url) : /\/rest\/v1\/(\w+)(?:\?([\s\S]*))?$/.exec(url);
+          if (!partes) continue;
+          const metodo = new RegExp(`\\b${m[1] === "rest" ? "metodo" : "method"}\\s*:\\s*(["'\`]?)(\\w+)\\1`).exec(args[1] ?? "")?.[2];
+          if (metodo && metodo.toUpperCase() !== "GET") continue;
+          revisar(m.index, partes[1], partes[2] === undefined ? undefined : `\`${partes[2]}\``);
+        }
+      }
+      return fallas;
+    },
+  },
+  {
+    id: "json-error-con-estado",
+    area: "backend",
+    titulo: "Una respuesta con error nunca sale 2xx (json(res, { error }) lleva estado >= 400 o vacio: true)",
+    // NCE-008 (2026-12-18): varias rutas respondian 200 con { error } y la interfaz
+    // lo mostraba como dato vacio, o al reves. El estado HTTP es el contrato.
+    correr() {
       const fallas = [];
       for (const ruta of ["server.mjs", ...archivos("backend", [".mjs", ".js"]), ...archivos("api", [".mjs", ".js"])].filter((r) => existsSync(join(RAIZ, r)))) {
         const texto = leer(ruta);
-        for (const m of texto.matchAll(re)) {
-          if (!/select=/.test(m[2]) || /cuenta/i.test(m[2])) continue; // solo consultas PostgREST
+        for (const m of texto.matchAll(/\bjson\(\s*res\s*,/g)) {
+          if (/function\s+$/.test(texto.slice(Math.max(0, m.index - 12), m.index))) continue; // la definicion
+          const { args } = argumentos(texto, m.index + 4);
+          const cuerpo = (args[1] ?? "").trim();
+          if (!cuerpo.startsWith("{")) continue; // variable: no se puede saber desde aca
+          const props = argumentos(cuerpo, 0).args.map((p) => p.trim());
+          if (!props.some((p) => /^["']?error["']?\s*(:|$)/.test(p))) continue;
+          if (props.some((p) => /^["']?vacio["']?\s*:\s*true\b/.test(p))) continue;
+          const estado = (args[2] ?? "").trim();
+          const literales = [...estado.matchAll(/\b[1-5]\d\d\b/g)].map((x) => Number(x[0]));
+          let problema = null;
+          if (!estado) problema = "sin estado: sale 200";
+          else if (literales.some((n) => n < 400)) problema = `con estado ${estado}`;
+          if (!problema) continue; // >= 400, o una variable (como el status de responderError)
           const linea = lineaDe(texto, m.index);
-          if (!excepcion(texto, linea, this.id)) fallas.push({ archivo: ruta, linea, detalle: `${m[1]} sin filtro de cuenta: trae filas de todas las cuentas visibles` });
+          if (!excepcion(texto, linea, this.id)) fallas.push({ archivo: ruta, linea, detalle: `json(res, { error }) ${problema}: un error necesita 4xx/5xx; un "todavia no hay" va con vacio: true` });
+        }
+      }
+      return fallas;
+    },
+  },
+  {
+    id: "ui-vacio-no-es-error",
+    area: "interfaz",
+    titulo: "\"Todavía no hay…\" se responde como vacío (vacio: true), no como error",
+    // NCE-068 (2026-12-18): /api/analisis devolvia { error: "Todavía no hay
+    // publicaciones…" } y la interfaz mostraba un error rojo a un alumno recien
+    // conectado, al que solo le faltaba esperar la primera sincronizacion.
+    correr() {
+      const fallas = [];
+      for (const ruta of ["server.mjs", ...archivos("backend", [".mjs", ".js"])].filter((r) => existsSync(join(RAIZ, r)))) {
+        const texto = leer(ruta);
+        for (const m of texto.matchAll(/["']?\berror["']?\s*:\s*(["'`])Todav[ií]a\b/g)) {
+          const abre = llaveQueAbre(texto, m.index);
+          const props = abre < 0 ? [] : argumentos(texto, abre).args;
+          if (props.some((p) => /^\s*["']?vacio["']?\s*:\s*true\b/.test(p))) continue;
+          const linea = lineaDe(texto, m.index);
+          if (!excepcion(texto, linea, this.id)) fallas.push({ archivo: ruta, linea, detalle: "\"Todavía…\" como error sin vacio: true: la interfaz lo pinta como falla y no da el siguiente paso" });
+        }
+      }
+      return fallas;
+    },
+  },
+  {
+    id: "ui-contraste-foco",
+    area: "interfaz",
+    titulo: "Todo indicador de foco llega a 3:1 contra los fondos de los dos temas",
+    // NCE-067 (2026-12-18): el :focus-visible global usaba --prime-gold-pale (#fde6a8),
+    // que da 1,19:1 sobre el lienzo claro: con teclado no se veia donde estaba el foco.
+    // Ampliado el mismo dia: una regla de foco con outline: none y sin otro indicador
+    // tambien falla (antes pasaba sin falla ni aviso).
+    correr() {
+      this.avisos = [];
+      if (!existsSync(join(RAIZ, "src/theme.css"))) return [];
+      // Reglas "selector { cuerpo }" de un CSS, incluidas las que van dentro de @media.
+      const reglas = (css) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => {
+        const inicio = m.index + m[1].search(/\S/);
+        return { selector: m[1].trim(), cuerpo: m[2], inicio };
+      });
+      const props = (cuerpo) => [...cuerpo.matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)].map((x) => [x[1].toLowerCase(), x[2].trim()]);
+      // Tokens por tema: :root es la base; el tema oscuro y el claro la pisan.
+      const base = {}, oscuro = {}, claro = {};
+      for (const r of reglas(cssSinComentarios(leer("src/theme.css")))) {
+        const sel = r.selector.replace(/\s+/g, "").replaceAll("'", '"').replace(/data-theme=(\w+)/, 'data-theme="$1"');
+        const destino = sel === ":root" ? base : sel === ':root[data-theme="dark"]' ? oscuro : sel === ':root:not([data-theme="dark"])' ? claro : null;
+        if (destino) for (const [k, v] of props(r.cuerpo)) if (k.startsWith("--")) destino[k] = v;
+      }
+      const TEMAS = { claro: { ...base, ...claro }, oscuro: { ...base, ...oscuro } };
+      const resolver = (valor, tokens, prof = 0) => prof > 12 ? "\u0000" : valor.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g,
+        (_, n, porDefecto) => tokens[n] != null ? resolver(tokens[n], tokens, prof + 1) : porDefecto != null ? resolver(porDefecto, tokens, prof + 1) : "\u0000");
+      const hex = (c) => "#" + c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+      const num = (x) => x.toFixed(2).replace(".", ",");
+      const INDICADOR = /^(outline(-color)?|border(-(top|right|bottom|left))?(-color)?|box-shadow|stroke)$/;
+      const FONDOS = ["--bg", "--superficie", "--superficie-alta"];
+      const fallas = [];
+      for (const ruta of archivos("src", [".css"])) {
+        const original = leer(ruta);
+        for (const r of reglas(cssSinComentarios(original))) {
+          if (!/:focus-(visible|within)/.test(r.selector)) continue;
+          const todas = props(r.cuerpo);
+          const indicadores = todas.filter(([k, v]) => INDICADOR.test(k) && !/^(none|0|0px)(\s*!important)?$/i.test(v));
+          const linea = lineaDe(original, r.inicio);
+          const sel = r.selector.replace(/\s+/g, " ").replaceAll("'", '"');
+          // Anular el contorno sin poner otro indicador deja al teclado sin foco visible.
+          const anula = todas.some(([k, v]) => (k === "outline" && /^(none|0|0px)(\s|$)/i.test(v)) || (k === "outline-style" && /^none\b/i.test(v)) || (k === "outline-width" && /^0(px)?\b/.test(v)));
+          const otroIndicador = todas.some(([k, v]) => /^(background(-color)?|text-decoration(-line|-color)?)$/.test(k) && !/^(none|transparent|inherit)\b/i.test(v));
+          if (!indicadores.length) {
+            if (anula && !otroIndicador && !excepcion(original, linea, this.id)) {
+              fallas.push({ archivo: ruta, linea, detalle: `${sel}: anula el contorno (outline: none) sin otro indicador (borde, sombra, fondo o subrayado): con teclado no se ve el foco` });
+            } else if (otroIndicador) {
+              this.avisos.push({ archivo: ruta, linea, detalle: `no evaluable: ${sel} marca el foco con fondo o subrayado; revisa el contraste a mano` });
+            }
+            continue; // sin borde ni contorno que medir (p. ej. opacity: 1)
+          }
+          const temas = /:not\(\[data-theme="?dark"?\]\)/.test(sel) ? ["claro"] : /\[data-theme="?dark"?\]/.test(sel) ? ["oscuro"] : ["claro", "oscuro"];
+          for (const tema of temas) {
+            const tokens = TEMAS[tema];
+            const fondos = FONDOS.map((f) => [f, coloresCss(resolver(`var(${f})`, tokens))?.[0]]).filter(([, c]) => c);
+            if (!fondos.length) continue;
+            // El indicador es el mejor de sus colores: basta con que uno se vea en todos los fondos.
+            let mejor = null, noEvaluable = [];
+            for (const [prop, valor] of indicadores) {
+              const colores = coloresCss(resolver(valor, tokens));
+              if (!colores) { noEvaluable.push(`${prop}: ${valor}`); continue; }
+              for (const c of colores) {
+                const [peorFondo, ratio] = fondos.map(([f, fc]) => [`${f} (${hex(fc)})`, contraste(c, fc)]).sort((a, b) => a[1] - b[1])[0];
+                if (!mejor || ratio > mejor.ratio) mejor = { prop, color: hex(c), ratio, peorFondo };
+              }
+            }
+            if (!mejor) {
+              this.avisos.push({ archivo: ruta, linea, detalle: `no evaluable en tema ${tema}: ${sel} (${noEvaluable.join("; ")})` });
+              continue;
+            }
+            if (mejor.ratio >= 3 || excepcion(original, linea, this.id)) continue;
+            fallas.push({ archivo: ruta, linea, detalle: `${sel}: ${mejor.prop} ${mejor.color} da ${num(mejor.ratio)}:1 contra ${mejor.peorFondo} en tema ${tema} (mínimo 3:1)` });
+          }
         }
       }
       return fallas;
@@ -442,7 +747,9 @@ const CHEQUEOS = [
 const json = process.argv.includes("--json");
 const resultados = CHEQUEOS.map((c) => {
   try {
-    return { id: c.id, area: c.area, titulo: c.titulo, fallas: c.correr() };
+    const fallas = c.correr();
+    // avisos: lo que el chequeo no pudo evaluar. Se muestra, pero no cuenta como falla.
+    return { id: c.id, area: c.area, titulo: c.titulo, fallas, ...(c.avisos?.length ? { avisos: c.avisos } : {}) };
   } catch (e) {
     return { id: c.id, area: c.area, titulo: c.titulo, fallas: [{ archivo: "scripts/evals.mjs", detalle: `el chequeo se cayo: ${e.message}` }] };
   }
@@ -455,6 +762,7 @@ if (json) {
   for (const r of resultados) {
     console.log(`${r.fallas.length ? "✖" : "✔"} [${r.area}] ${r.titulo}  (${r.id})`);
     for (const f of r.fallas) console.log(`    ${f.archivo}${f.linea ? `:${f.linea}` : ""}  ${f.detalle}`);
+    for (const f of r.avisos ?? []) console.log(`    ~ ${f.archivo}${f.linea ? `:${f.linea}` : ""}  ${f.detalle}`);
   }
   console.log(total ? `\n${total} falla(s). Corrige o justifica con "eval-ok: <id> <motivo>".` : `\nEvals estaticos: ${resultados.length} chequeos, 0 fallas.`);
 }

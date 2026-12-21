@@ -17,6 +17,8 @@ export async function resolve(specifier, context, next) {
 }
 
 export async function load(url, context, next) {
+  // Los componentes importan su CSS (p. ej. tendencia.css): en las pruebas no hay estilos.
+  if (url.endsWith(".css")) return { format: "module", source: "export default {};", shortCircuit: true };
   if (url.endsWith(".tsx") || url.endsWith(".ts")) {
     const src = await readFile(fileURLToPath(url), "utf8");
     const { code } = transformSync(src, {

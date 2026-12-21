@@ -166,7 +166,9 @@ a {
     color var(--transicion), transform var(--transicion), opacity var(--transicion);
 }
 :focus-visible {
-  outline: 2px solid var(--prime-gold-pale);
+  /* --acento cambia por tema y pasa 3:1 contra el lienzo en los dos (NCE-067).
+     El dorado palido (#fde6a8) daba 1,19:1 en el tema claro: el foco no se veia. */
+  outline: 2px solid var(--acento);
   outline-offset: 2px;
   border-radius: var(--radio-sm);
 }
@@ -559,7 +561,8 @@ th.n {
   font-size: 12.5px;
   background: #000;
   border: 1px solid var(--linea-fuerte);
-  color: var(--acento-claro);
+  /* El fondo es negro en los dos temas: --acento-claro daba 3,5:1 en el claro. */
+  color: var(--prime-gold-bright);
   padding: var(--e3) var(--e4);
   border-radius: var(--radio-sm);
   user-select: all;
@@ -874,8 +877,8 @@ textarea.control {
 }
 .control:focus-visible {
   outline: none;
-  border-color: var(--prime-gold-bright);
-  box-shadow: 0 0 0 1px var(--prime-gold-bright);
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px var(--acento);
 }
 select.control {
   cursor: pointer;
@@ -2433,8 +2436,8 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
 }
 .pipe-mover select:focus-visible {
   outline: none;
-  border-color: var(--prime-gold-bright);
-  box-shadow: 0 0 0 1px var(--prime-gold-bright);
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px var(--acento);
 }
 .pipe-sr,
 .sr-only {
@@ -2700,8 +2703,8 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
 .vmano-campo select:focus-visible,
 .vmano-campo textarea:focus-visible {
   outline: none;
-  border-color: var(--prime-gold-bright);
-  box-shadow: 0 0 0 1px var(--prime-gold-bright);
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px var(--acento);
 }
 .vmano-campo small { font-size: 11px; line-height: 1.4; color: var(--texto-3); }
 .vmano-monto-fila {
@@ -2930,8 +2933,8 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
 .ficha-campo select:focus-visible,
 .ficha-nota-nueva textarea:focus-visible {
   outline: none;
-  border-color: var(--prime-gold-bright);
-  box-shadow: 0 0 0 1px var(--prime-gold-bright);
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px var(--acento);
 }
 .ficha-campo input:disabled,
 .ficha-campo select:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -3029,3 +3032,38 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
   .ficha-campos, .ficha-proximo { grid-template-columns: 1fr; }
   .ficha-cifras dd { font-size: 16px; }
 }
+
+/* ==========================================================================
+   Para hacer hoy (Resumen) y nota de comparacion
+   ========================================================================== */
+.hoy { padding: var(--e4) var(--e5); display: flex; flex-direction: column; gap: var(--e3); }
+.hoy-cab { display: flex; align-items: baseline; justify-content: space-between; gap: var(--e3); flex-wrap: wrap; }
+.hoy-cab .dash-titulo { margin: 0; }
+.hoy-frescura { font-size: 12px; color: var(--texto-2); }
+.hoy-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--e2); }
+.hoy-tarea {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: var(--e3);
+  padding: var(--e3); border: 1px solid var(--linea); border-radius: var(--radio-sm); background: var(--superficie);
+}
+.hoy-tarea[data-tono="aviso"] { border-color: color-mix(in srgb, var(--acento) 45%, var(--linea)); }
+.hoy-icono {
+  width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--acento); background: color-mix(in srgb, var(--acento) 12%, transparent);
+}
+.hoy-texto { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hoy-texto strong { font-size: 14px; font-weight: 600; color: var(--texto); }
+.hoy-texto span { font-size: 13px; color: var(--texto-2); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.hoy-vacio { margin: 0; font-size: 13px; color: var(--texto-2); }
+@container principal (max-width: 560px) {
+  .hoy-tarea { grid-template-columns: auto 1fr; }
+  .hoy-tarea .btn { grid-column: 1 / -1; justify-self: start; }
+}
+.dash-nota { margin: calc(var(--e2) * -1) 0 0; font-size: 12px; color: var(--texto-2); }
+.dash-enlace-boton { background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.dash-seguidores { display: flex; flex-direction: column; gap: var(--e2); }
+.dash-seg-cifras { display: flex; align-items: baseline; gap: var(--e3); flex-wrap: wrap; }
+.dash-seg-delta { font-size: 13px; color: var(--texto-2); font-variant-numeric: tabular-nums; }
+.dash-seg-delta.sube { color: var(--bien); }
+.dash-seg-delta.baja { color: var(--mal); }
+/* Aviso "para ver X primero conecta tu Instagram": mismo ancho que Mi Instagram (860). */
+.aviso-seccion { max-width: 860px; }
