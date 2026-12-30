@@ -21,6 +21,8 @@ que un error cometido una vez no vuelva a ocurrir. El proceso completo está en 
 
 - Toda migración es idempotente: se puede aplicar dos veces sin error. Si reemplaza funciones, va en
   transacción. Pruébala con PGlite (mira `pruebas/*-db.test.mjs`).
+- Las migraciones se aplican solas en producción al llegar a `main` (`docs/migraciones.md`). No las pegues a
+  mano en Supabase, y no edites una que ya se aplicó: el cambio va en una migración nueva.
 - La prueba nueva se agrega a `test:unit` o a `test:integration` en `package.json`. Si no, nunca corre en
   CI, y `scripts/evals.mjs` la va a marcar.
 - Si un chequeo de `scripts/evals.mjs` da un falso positivo, corrige el chequeo. No lo silencies.
