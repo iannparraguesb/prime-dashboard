@@ -6,6 +6,7 @@
  *   POST /api/invitaciones    <- { nota }  -> { codigo }    admin; el codigo se muestra una sola vez
  *   POST /api/invitaciones    <- { notas: [...] } -> { invitaciones }   admin; hasta 50, todos o ninguno
  *   DELETE /api/invitaciones  <- { id }                     admin; revoca si no se uso
+ *   PATCH /api/invitaciones   <- { id, acceso: "quitar" | "devolver" }  admin; acceso de quien ya creo su cuenta
  *
  * Reglas:
  *  - El registro abierto de Supabase Auth sigue desactivado. La cuenta la crea
@@ -67,7 +68,7 @@ async function llamar(c, ruta, { metodo = "POST", cuerpo, jwt = null, servicio =
 
 // Si la base pudo guardar los codigos pero la respuesta no llego (timeout, conexion
 // cortada), existen y nadie los conoce: hay que mandar a revisar, no a reintentar (NCE-003).
-const REVISAR = "No sabemos si se crearon los códigos. Revisa la tabla «Códigos creados»: si aparecen estos nombres como Pendiente, revócalos antes de reintentar.";
+const REVISAR = "No sabemos si se crearon los códigos. Revisa la tabla «Alumnos y códigos»: si aparecen estos nombres como «Código pendiente», revócalos antes de reintentar.";
 async function crearSinPerder(c, ruta, opciones) {
   try {
     return await llamar(c, ruta, opciones);
@@ -134,6 +135,65 @@ export async function registrarAlumno(req, res, env) {
   return json(res, { ok: true }, 201);
 }
 
+// "Para siempre" en la API de Supabase Auth: no hay un valor sin vencimiento.
+const BLOQUEO = "876000h"; // 100 anos
+const ACCESO = {
+  quitar: {
+    rpc: "quitar_acceso_alumno", ban: BLOQUEO,
+    // La base ya corto sus datos: lo que falta es que no pueda entrar. La tabla lo muestra
+    // (entrada_bloqueada) y ofrece terminar. No decir "vuelve a intentarlo": en esa fila el
+    // boton que queda a mano es el de devolver.
+    aMedias: "Le quitamos el acceso a sus datos, pero no pudimos bloquear su inicio de sesión. Si su fila dice «todavía puede iniciar sesión», aprieta «Terminar de quitar».",
+  },
+  devolver: {
+    rpc: "devolver_acceso_alumno", ban: "none",
+    aMedias: "Reactivamos su panel, pero no pudimos desbloquear su inicio de sesión. Si su fila dice «no puede iniciar sesión», aprieta «Terminar de devolver».",
+  },
+};
+
+const CUENTA_BORRADA = "Esa cuenta ya no existe: la borraron desde Supabase. Si el alumno vuelve, créale un código nuevo.";
+
+/** Quitar o devolver el acceso de un alumno (migracion 0025). Primero la base, que
+ *  corta (o reabre) sus datos en la consulta siguiente; despues Supabase Auth, que
+ *  le impide (o le permite) iniciar sesion. Las dos son idempotentes: si la segunda
+ *  falla, reintentar la accion completa termina el trabajo. */
+async function cambiarAcceso(c, res, user, b) {
+  const accion = ACCESO[b.acceso];
+  if (!accion) throw new HttpError(400, "La acción no es válida.");
+  const id = uuid(b.id);
+  let r;
+  try {
+    r = await llamar(c, `/rest/v1/rpc/${accion.rpc}`, { cuerpo: { p_id: id }, jwt: user.jwt });
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw new HttpError(504, "No sabemos si se aplicó el cambio. Revisa en la tabla cómo quedó este alumno antes de volver a intentarlo.");
+  }
+  if (!r.ok) {
+    if (r.texto.includes("sin_cuenta")) throw new HttpError(409, "Ese código no se usó: no hay una cuenta a la que quitarle el acceso. Si no lo van a usar, revócalo.");
+    if (r.texto.includes("cuenta_del_equipo")) throw new HttpError(400, "Esa es una cuenta del equipo: no se administra desde aquí.");
+    if (r.texto.includes("cuenta_borrada")) throw new HttpError(409, CUENTA_BORRADA);
+    falla(r);
+  }
+  const alumno = typeof r.datos === "string" ? r.datos : null;
+  if (!alumno) throw new HttpError(502, accion.aMedias);
+  let ban;
+  try {
+    ban = await llamar(c, `/auth/v1/admin/users/${encodeURIComponent(alumno)}`, {
+      metodo: "PUT", cuerpo: { ban_duration: accion.ban }, servicio: true,
+    });
+  } catch {
+    ban = { ok: false };
+  }
+  // Una cuenta borrada en Supabase no puede entrar: quitarle el acceso ya esta hecho. Se mira
+  // el codigo y no solo el 404, que tambien lo daria una URL mal configurada.
+  const borrada = ban.estado === 404 && (ban.datos?.error_code ?? ban.datos?.code) === "user_not_found";
+  // Registro privado (logs del servidor, no los de GitHub): quien hizo que, sin datos del alumno.
+  console.log(JSON.stringify({ evento: "acceso_alumno", accion: b.acceso, invitacion: id, por: user.id, auth: ban.ok }));
+  if (borrada && b.acceso === "devolver") throw new HttpError(409, CUENTA_BORRADA);
+  if (!ban.ok && !borrada) throw new HttpError(502, accion.aMedias);
+  return json(res, { ok: true });
+}
+
 export async function rutaInvitaciones(req, res, user, env) {
   if (user.rol !== "admin") throw new HttpError(403, "Solo administración puede invitar alumnos.");
   const c = config(env);
@@ -186,6 +246,7 @@ export async function rutaInvitaciones(req, res, user, env) {
     const fila = Array.isArray(r.datos) ? r.datos[0] : r.datos;
     return json(res, { ok: true, codigo, id: fila?.id ?? null, expira_en: fila?.expira_en ?? null }, 201);
   }
+  if (req.method === "PATCH") return await cambiarAcceso(c, res, user, b);
   const r = await llamar(c, "/rest/v1/rpc/revocar_invitacion_alumno", { cuerpo: { p_id: uuid(b.id) }, jwt: user.jwt });
   if (!r.ok) falla(r);
   if (r.datos !== true) throw new HttpError(409, "Ese código ya se usó o ya estaba revocado.");

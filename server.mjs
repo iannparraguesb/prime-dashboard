@@ -1432,7 +1432,7 @@ async function atender(req, res) {
     "/api/clientes": ["POST"],
     "/api/clientes/notas": ["POST", "DELETE"],
     "/api/registro": ["POST"],
-    "/api/invitaciones": ["GET", "POST", "DELETE"],
+    "/api/invitaciones": ["GET", "POST", "PATCH", "DELETE"],
     "/api/yo": ["GET"],
     "/api/cabecera": ["GET"],
     "/api/instagram/iniciar": ["POST"],

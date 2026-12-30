@@ -159,7 +159,7 @@ const CHEQUEOS = [
   {
     id: "migraciones-numeracion",
     area: "base de datos",
-    titulo: "Migraciones con numero unico, correlativo y nombre NNNN_snake_case.sql",
+    titulo: "Migraciones con numero unico y nombre NNNN_snake_case.sql",
     correr() {
       const fallas = [];
       const vistos = new Map();
@@ -169,17 +169,13 @@ const CHEQUEOS = [
         if (vistos.has(m[1])) fallas.push({ archivo: `supabase/migrations/${f}`, detalle: `numero ${m[1]} repetido con ${vistos.get(m[1])} (dos agentes tomaron el mismo numero)` });
         vistos.set(m[1], f);
       });
-      // 0005 no existe en ninguna rama ni commit del repo (revisado 2026-12-12): el
-      // hueco es historico. Un hueco nuevo suele ser una migracion que un agente
-      // numero y no llego a commitear, o dos agentes que se repartieron numeros.
-      const HUECOS_CONOCIDOS = new Set([5]);
-      const numeros = [...vistos.keys()].map(Number).sort((a, b) => a - b);
-      numeros.forEach((n, i) => {
-        if (i === 0) return;
-        for (let falta = numeros[i - 1] + 1; falta < n; falta++) {
-          if (!HUECOS_CONOCIDOS.has(falta)) fallas.push({ archivo: "supabase/migrations", detalle: `falta la migracion ${String(falta).padStart(4, "0")}` });
-        }
-      });
+      // Los huecos NO fallan. Con varios agentes en paralelo, `npm run agentes -- migracion`
+      // reparte numeros mirando main, los demas worktrees y los PRs abiertos: si otro agente
+      // tiene la 0023 en su rama, este recibe la 0024 y main queda con un hueco hasta que se
+      // mergee lo del otro. CI no ve las otras ramas, asi que no puede distinguir ese hueco
+      // de uno olvidado (2026-12-18: este chequeo bloqueaba el numero que el coordinador
+      // acababa de dar). El choque que si rompe produccion, dos migraciones con el mismo
+      // numero, sigue fallando arriba.
       return fallas;
     },
   },
