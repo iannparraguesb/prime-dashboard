@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SinDatosSeccion } from "../components/states";
 import { Badge, Base, Delta, NOMBRE_FORMATO, num, pct, NADA, haceCuanto } from "../components/ui";
 import { GraficoBarras } from "../components/GraficoBarras";
@@ -29,7 +29,14 @@ const diaMes = (iso: string) => `${Number(iso.slice(8, 10))} ${MES_CORTO[Number(
 const COLOR_GASTO = "#5a8fd6";
 const COLOR_VENTA = "#c67c0e";
 
-export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null; recargar: () => void }) {
+/** Una cantidad con su palabra: "1 venta", "3 ventas". */
+const cuantas = (n: number, una: string, varias: string) => `${num(n)} ${n === 1 ? una : varias}`;
+
+export function Negocio({ d, jwt, comprobado = null, recargar }: {
+  d: Analisis; jwt: string | null; recargar: () => void;
+  /** Última vez que se comprobó que estos datos son los más nuevos. */
+  comprobado?: Date | null;
+}) {
   const n = d.negocio;
   const [mesSel, setMesSel] = useState<string | null>(null);
   const ventasLocales = useVentasLocales();
@@ -38,6 +45,7 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
 
   const abrirForm = (inicial: VentaManual | null = null) => setForm({ abierto: true, inicial });
   const cerrarForm = () => setForm((f) => ({ ...f, abierto: false }));
+  const [anuncio, setAnuncio] = useState<{ texto: string } | null>(null);
 
   if (!n || !n.meses.length) {
     return <SinDatosSeccion titulo="Todavía no hay datos del negocio" porque="Aparecerán apenas se carguen las ventas, las agendas y la inversión en anuncios." />;
@@ -59,7 +67,7 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
           ))}
         </div>
       </div>
-      <Frescura cobertura={n.cobertura} recargar={recargar} />
+      <Frescura cobertura={n.cobertura} comprobado={comprobado} recargar={recargar} />
 
       <Kpis m={mes} previo={previo} />
       <Pendientes n={n} />
@@ -71,6 +79,7 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
         bases={ventasLocales.bases}
         clientes={clientes}
         editable={!!jwt}
+        anuncio={anuncio}
         alMover={ventasLocales.mover}
         alRegistrar={() => abrirForm()}
         alEditar={(v) => abrirForm(v)}
@@ -102,13 +111,18 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
       {n.atribucion ? <Atribucion a={n.atribucion} desde={n.cobertura.setter?.desde ?? null} jwt={jwt} /> : null}
 
       <Utm ventas={ventasLocales.ventas} alCompletar={(v) => abrirForm(v)} />
-      <VentaManualForm
-        abierto={form.abierto}
-        inicial={form.inicial}
-        dolar={n.dolar}
-        alCerrar={cerrarForm}
-        alGuardar={(v) => { ventasLocales.guardarVenta(v); cerrarForm(); }}
-      />
+      {form.abierto ? (
+        <VentaManualForm
+          inicial={form.inicial}
+          dolar={n.dolar}
+          alCerrar={cerrarForm}
+          alGuardar={(v) => {
+            ventasLocales.guardarVenta(v);
+            cerrarForm();
+            setAnuncio({ texto: `Venta de ${v.cliente} guardada en este navegador.` });
+          }}
+        />
+      ) : null}
 
       <Semanas semanas={n.semanas} />
       <Conciliacion n={n} />
@@ -160,7 +174,7 @@ const valorMeta = (k: MetricaMeta, v: number) => (METRICAS_META[k].usd ? usd(v) 
 function Metas({ n, m, jwt, recargar }: { n: DatosNegocio; m: PeriodoNegocio; jwt: string | null; recargar: () => void }) {
   const [editando, setEditando] = useState(false);
   if (n.metas === null) {
-    return <Base>Las metas mensuales necesitan la migración 0015_metas_mensuales.sql aplicada en Supabase.</Base>;
+    return <Base>Las metas mensuales todavía no están habilitadas en este panel. Avísale a quien lo mantiene.</Base>;
   }
   const delMes = n.metas.filter((x) => x.mes === m.inicio).sort((a, b) => METRICAS.indexOf(a.metrica) - METRICAS.indexOf(b.metrica));
   const { dia, dias, cerrado } = ritmoMeta(0, 1, m.inicio, n.hoy);
@@ -168,30 +182,28 @@ function Metas({ n, m, jwt, recargar }: { n: DatosNegocio; m: PeriodoNegocio; jw
     <EditorMetas mes={m.inicio} metas={delMes} jwt={jwt} alGuardar={() => { setEditando(false); recargar(); }} alCancelar={() => setEditando(false)} />
   ) : null;
 
-  if (!delMes.length) {
-    return (
-      <section id="metas">
-        {editor ?? (
-          <div className="card metas-vacio">
-            <span>Sin metas para {nombreMes(m.inicio)}.</span>
-            <button className="btn" onClick={() => setEditando(true)}>Definir metas</button>
-          </div>
-        )}
-      </section>
-    );
-  }
-
+  // Con o sin metas, el editor ocupa el mismo lugar del árbol: si llegan las primeras del mes
+  // desde otra sesión, no se vuelve a montar ni pierde lo escrito.
   return (
     <section id="metas">
-      <div className="metas-cabecera">
-        <h2 className="sec-titulo">Metas de {nombreMes(m.inicio)}</h2>
-        <span className="metas-dia">{cerrado ? "Mes cerrado" : `Día ${dia} de ${dias} · ${pct((dia / dias) * 100, 0)} del mes`}</span>
-        {!editando ? <button className="btn" onClick={() => setEditando(true)}>Editar metas</button> : null}
-      </div>
+      {delMes.length ? (
+        <div className="metas-cabecera">
+          <h2 className="sec-titulo">Metas de {nombreMes(m.inicio)}</h2>
+          <span className="metas-dia">{cerrado ? "Mes cerrado" : `Día ${dia} de ${dias} · ${pct((dia / dias) * 100, 0)} del mes`}</span>
+          {!editando ? <button className="btn" onClick={() => setEditando(true)}>Editar metas</button> : null}
+        </div>
+      ) : null}
       {editor}
-      <div className="metas-grilla">
-        {delMes.map((meta) => <MetaItem key={meta.metrica} meta={meta} actual={m[meta.metrica]} hoy={n.hoy} />)}
-      </div>
+      {delMes.length ? (
+        <div className="metas-grilla">
+          {delMes.map((meta) => <MetaItem key={meta.metrica} meta={meta} actual={m[meta.metrica]} hoy={n.hoy} />)}
+        </div>
+      ) : !editando ? (
+        <div className="card metas-vacio">
+          <span>Sin metas para {nombreMes(m.inicio)}.</span>
+          <button className="btn" onClick={() => setEditando(true)}>Definir metas</button>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -234,9 +246,17 @@ function MetaItem({ meta, actual, hoy }: { meta: Meta; actual: Numerico; hoy: st
 function EditorMetas({ mes, metas, jwt, alGuardar, alCancelar }: {
   mes: string; metas: Meta[]; jwt: string | null; alGuardar: () => void; alCancelar: () => void;
 }) {
-  const [valores, setValores] = useState<Record<MetricaMeta, string>>(
-    () => Object.fromEntries(METRICAS.map((k) => [k, String(metas.find((x) => x.metrica === k)?.objetivo ?? "")])) as Record<MetricaMeta, string>,
-  );
+  const guardadas = Object.fromEntries(METRICAS.map((k) => [k, String(metas.find((x) => x.metrica === k)?.objetivo ?? "")])) as Record<MetricaMeta, string>;
+  const [valores, setValores] = useState(guardadas);
+  // Si las metas cambian por fuera, los campos sin tocar toman el valor nuevo: vacíos, "Guardar"
+  // borraría la meta que otra persona acaba de poner. Lo que se está escribiendo se queda.
+  const base = useRef(guardadas);
+  const firma = JSON.stringify(guardadas);
+  useEffect(() => {
+    const antes = base.current, ahora = JSON.parse(firma) as Record<MetricaMeta, string>;
+    base.current = ahora;
+    setValores((v) => Object.fromEntries(METRICAS.map((k) => [k, v[k] === antes[k] ? ahora[k] : v[k]])) as Record<MetricaMeta, string>);
+  }, [firma]);
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -301,9 +321,9 @@ function Pendientes({ n }: { n: DatosNegocio }) {
   const sinResultado = n.citas?.sin_resultado.length ?? 0;
   const items = [
     sinResultado ? { n: sinResultado, t: sinResultado === 1 ? "llamada pasó y nadie anotó el resultado" : "llamadas pasaron y nadie anotó el resultado", a: "#sin-resultado" } : null,
-    conflictos ? { n: conflictos, t: "ventas no cuadran entre GHL y el sheet", a: "#conciliacion" } : null,
-    sinPieza ? { n: sinPieza, t: "ventas sin link de la pieza que las trajo", a: "#atribucion" } : null,
-    sinFuente ? { n: sinFuente, t: "llamadas sin fuente anotada", a: "#llamadas" } : null,
+    conflictos ? { n: conflictos, t: `${conflictos === 1 ? "venta no cuadra" : "ventas no cuadran"} entre GHL y el sheet`, a: "#conciliacion" } : null,
+    sinPieza ? { n: sinPieza, t: sinPieza === 1 ? "venta sin link de la pieza que la trajo" : "ventas sin link de la pieza que las trajo", a: "#atribucion" } : null,
+    sinFuente ? { n: sinFuente, t: `${sinFuente === 1 ? "llamada" : "llamadas"} sin fuente anotada`, a: "#llamadas" } : null,
     total && sinOrigen / total > 0.3 ? { n: sinOrigen, t: `de ${num(total)} agendas sin origen`, a: "#agendas" } : null,
   ].filter(Boolean) as { n: number; t: string; a: string }[];
   if (!items.length) return null;
@@ -559,7 +579,7 @@ function Conciliacion({ n }: { n: DatosNegocio }) {
     return (
       <section id="conciliacion">
         <h2 className="sec-titulo">Ventas por confirmar</h2>
-        <p className="neg-aviso">Las {num(ok)} ventas coinciden entre GHL y el sheet.</p>
+        <p className="neg-aviso">{ok === 1 ? "La única venta coincide" : `Las ${num(ok)} ventas coinciden`} entre GHL y el sheet.</p>
       </section>
     );
   }
@@ -567,7 +587,7 @@ function Conciliacion({ n }: { n: DatosNegocio }) {
   for (const c of revisar) acciones.set(textoAccion(c.estado), (acciones.get(textoAccion(c.estado)) ?? 0) + 1);
   const resumen = [...acciones].sort((x, y) => y[1] - x[1]).map(([t, k]) => `${t}: ${num(k)}`).join(" · ");
   return (
-    <Plegable id="conciliacion" titulo={`${num(revisar.length)} ventas por confirmar`} resumen={resumen}>
+    <Plegable id="conciliacion" titulo={`${cuantas(revisar.length, "venta", "ventas")} por confirmar`} resumen={resumen}>
       <div className="tabla-caja">
         <table>
           <thead>
@@ -590,7 +610,7 @@ function Conciliacion({ n }: { n: DatosNegocio }) {
           </tbody>
         </table>
       </div>
-      {ok ? <Base>{num(ok)} ventas ya coinciden entre GHL y el sheet.</Base> : null}
+      {ok ? <Base>{cuantas(ok, "venta ya coincide", "ventas ya coinciden")} entre GHL y el sheet.</Base> : null}
     </Plegable>
   );
 }
@@ -612,7 +632,7 @@ function Llamadas({ n, m }: { n: DatosNegocio; m: PeriodoNegocio }) {
     <Plegable
       id="llamadas"
       titulo={`Llamadas de ${nombreMes(m.inicio)}`}
-      resumen={`${num(delMes.length)} llamadas · ${num(compraron)} compraron`}
+      resumen={`${cuantas(delMes.length, "llamada", "llamadas")} · ${cuantas(compraron, "compró", "compraron")}`}
     >
       <div className="tabla-caja">
         <table>

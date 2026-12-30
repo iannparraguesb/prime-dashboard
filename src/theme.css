@@ -848,7 +848,6 @@ th.n {
   background: transparent;
 }
 .chip-n {
-  opacity: 0.72;
   margin-left: 6px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -1692,7 +1691,9 @@ tr[data-sin-acceso] .alumnos-nombre { color: var(--texto-2); font-weight: 400; }
 .alumnos-confirmacion p { margin: 0 0 var(--e3); max-width: 68ch; color: var(--texto-2); line-height: 1.6; }
 .alumnos-confirmacion strong { display: block; color: var(--texto); }
 .alumnos-confirmacion .btn[data-tono="mal"] { color: var(--mal); border-color: var(--mal); }
-@media (max-width: 760px) {
+/* Por el ancho del contenido, no el de la ventana: el menu lateral ocupa 248 px y en un iPad
+   vertical "Quitar acceso" quedaba en la parte que hay que deslizar. */
+@container principal (max-width: 640px) {
   /* Tarjetas: en una tabla que se desplaza de lado, "Quitar acceso" quedaba fuera de la pantalla. */
   .tabla-alumnos { min-width: 0; }
   .tabla-alumnos, .tabla-alumnos tbody, .tabla-alumnos tr, .tabla-alumnos td { display: block; }
@@ -1718,7 +1719,9 @@ tr[data-sin-acceso] .alumnos-nombre { color: var(--texto-2); font-weight: 400; }
 /* Pendientes: una línea de enlaces, la cifra primero. */
 .neg-pendientes { display: flex; flex-wrap: wrap; align-items: center; gap: var(--e2) var(--e4); font-size: 13px; color: var(--texto-2); }
 .neg-pendientes-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ojo); }
-.neg-pendientes a { color: var(--texto-2); text-decoration: underline; text-decoration-color: var(--linea-fuerte); text-underline-offset: 3px; }
+/* La barra superior queda pegada arriba: sin este margen tapa el título al que se salta. */
+.principal section[id], .neg-plegable { scroll-margin-top: 96px; }
+.neg-pendientes a { display: inline-block; padding: 4px 0; color: var(--texto-2); text-decoration: underline; text-decoration-color: var(--linea-fuerte); text-underline-offset: 3px; }
 .neg-pendientes a strong { color: var(--texto); }
 .neg-pendientes a:hover { color: var(--texto); text-decoration-color: var(--acento); }
 .neg-pendientes a:focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; border-radius: 2px; }
@@ -2166,6 +2169,7 @@ a.idea-origen:hover { color: var(--acento-claro); }
 .dash-kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .dash .top-grilla { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .dash-ancho { grid-column: 1 / -1; min-width: 0; }
+.dash-ventas-viejas { grid-column: 1 / -1; margin: 0; font-size: 13px; line-height: 1.5; }
 /* KPI del Dashboard como Moka: icono arriba a la izquierda, la etiqueta usa todo el ancho */
 .dash-kpis .kpi { min-height: 0; }
 .dash-kpis .kpi-lbl { padding: 46px 0 0; min-height: 0; }
@@ -2176,7 +2180,8 @@ a.idea-origen:hover { color: var(--acento-claro); }
 .dash-lado-card { padding: var(--e4) var(--e5); display: grid; gap: var(--e3); }
 .dash-lado-cab { display: flex; align-items: center; justify-content: space-between; gap: var(--e2); margin-bottom: var(--e2); }
 .dash-lado-cab .dash-titulo, .dash-lado-cab .kpi-lbl { margin: 0; min-height: 0; padding: 0; }
-.dash-enlace { white-space: nowrap; font-size: 12.5px; color: var(--acento); text-decoration: none; border-radius: 4px; }
+/* Padding de enlace: zona táctil de 24 px o más sin mover el texto. */
+.dash-enlace { display: inline-block; padding: 4px 0; margin: -4px 0; white-space: nowrap; font-size: 12.5px; color: var(--acento); text-decoration: none; border-radius: 4px; }
 .dash-enlace:hover { text-decoration: underline; text-underline-offset: 3px; }
 .dash-enlace:focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
 .dash-vacio { margin: 0; color: var(--texto-2); font-size: 13.5px; }
@@ -2834,6 +2839,14 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
 }
 
 /* --- pantallas angostas: el tablero se desliza, el formulario se apila --- */
+.vmano-confirmar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--e3); flex-wrap: wrap;
+  padding: var(--e3) var(--e5); border-top: 1px solid var(--linea); background: var(--superficie-alta);
+}
+.vmano-confirmar p { margin: 0; font-size: 13px; color: var(--texto-2); }
+.vmano-confirmar strong { color: var(--texto); }
+.vmano-confirmar .btn[data-tono="mal"] { color: var(--mal); border-color: var(--mal); }
+
 @media (max-width: 900px) {
   .pipe-tablero { grid-template-columns: repeat(5, minmax(196px, 1fr)); }
   .utm-grilla { grid-template-columns: 1fr; }
@@ -2879,6 +2892,7 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
   .tabla-mano .btn { min-height: 44px; }
 }
 @media (pointer: coarse) {
+  .top-acciones .btn-mini, .neg-frescura-aviso .btn-mini { min-height: 44px; padding-inline: 14px; }
   .pipe-mover select, .ficha-etapa select { min-height: 44px; font-size: 16px; }
 }
 
@@ -3311,7 +3325,7 @@ a.dash-fila:focus-visible { outline: 2px solid var(--acento); outline-offset: 2p
   .hoy-tarea .btn { grid-column: 1 / -1; justify-self: start; }
 }
 .dash-nota { margin: calc(var(--e2) * -1) 0 0; font-size: 12px; color: var(--texto-2); }
-.dash-enlace-boton { background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.dash-enlace-boton { background: none; border: 0; font: inherit; cursor: pointer; }
 .dash-seguidores { display: flex; flex-direction: column; gap: var(--e2); }
 .dash-seg-cifras { display: flex; align-items: baseline; gap: var(--e3); flex-wrap: wrap; }
 .dash-seg-delta { font-size: 13px; color: var(--texto-2); font-variant-numeric: tabular-nums; }

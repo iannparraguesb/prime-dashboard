@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { Icono, type NombreIcono } from "./icons";
 import type { Estado } from "../hooks/useApi";
 import { TIEMPOS } from "../lib/tiempos";
@@ -163,6 +163,12 @@ export function Pronto({ icono, titulo, texto }: { icono: NombreIcono; titulo: s
   );
 }
 
+/** Hora de reloj de una comprobacion: "14:05". */
+export const horaDe = (d: Date | null | undefined) => d?.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** Una `Vista` de mas arriba ya dijo que no pudo actualizar: la de adentro no lo repite. */
+const YaAvisado = createContext(false);
+
 /**
  * El arbol de decision, en un solo lugar. Cada vista lo consume en vez de
  * reimplementarlo (y equivocar el orden).
@@ -176,6 +182,7 @@ export function Vista<T extends object>({
   esqueleto?: ReactNode;
   children: (datos: T) => ReactNode;
 }) {
+  const yaAvisado = useContext(YaAvisado);
   if (estado.error) {
     return <Error mensaje={estado.error} onReintentar={estado.recargar} reintentando={estado.cargando} />;
   }
@@ -204,13 +211,14 @@ export function Vista<T extends object>({
   }
   // Un refresco de fondo que falla no borra lo visible, pero se dice. La region queda
   // montada siempre para que el lector de pantalla la anuncie (NCE-063).
-  const hora = estado.actualizado?.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const hora = horaDe(estado.actualizado);
+  const avisar = !!estado.fallaFondo && !yaAvisado;
   return (
-    <>
-      <p role="status" className={estado.fallaFondo ? "aviso-global" : "sr-only"}>
-        {estado.fallaFondo ? `No pudimos actualizar. ${hora ? `Estás viendo los datos de las ${hora}` : "Estás viendo los últimos datos que llegaron"}. Lo intentamos de nuevo solos en un momento; también puedes tocar «Volver a cargar» arriba.` : ""}
+    <YaAvisado.Provider value={yaAvisado || avisar}>
+      <p role="status" className={avisar ? "aviso-global" : "sr-only"}>
+        {avisar ? `No pudimos actualizar. ${hora ? `Estás viendo los datos de las ${hora}` : "Estás viendo los últimos datos que llegaron"}. Lo intentamos de nuevo solos en un momento; también puedes tocar «Volver a cargar» arriba.` : ""}
       </p>
       {children(estado.datos)}
-    </>
+    </YaAvisado.Provider>
   );
 }

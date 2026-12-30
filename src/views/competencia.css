@@ -88,7 +88,8 @@
 .espia-acciones { display: flex; align-items: center; flex-wrap: wrap; gap: var(--e2); font-size: 12px; }
 .espia-acciones .btn { padding: 6px 10px; font-size: 12px; }
 .espia-acciones > span { flex-basis: 100%; color: var(--texto-2); }
-.espia-enlace { color: var(--acento-claro); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+.espia-enlace { color: var(--acento-claro); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; min-height: 32px; }
+@media (pointer: coarse) { .espia-enlace { min-height: 44px; } }
 .espia-enlace:hover { text-decoration: underline; }
 .espia-quitar { margin-left: auto; }
 .espia-quitar:hover:not(:disabled), .btn[data-variante="peligro"] { border-color: var(--mal); color: var(--mal); }

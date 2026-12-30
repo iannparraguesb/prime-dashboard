@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { Badge } from "../components/ui";
 import { Esqueleto } from "../components/states";
 import { Icono } from "../components/icons";
@@ -9,7 +9,11 @@ import {
 
 type Vista = "sugerencias" | "banco";
 
-export function Mesa({ jwt }: { jwt: string | null }) {
+export function Mesa({ jwt, recarga }: {
+  jwt: string | null;
+  /** Lo que hace "Volver a cargar" de la barra superior mientras esta vista esta abierta. */
+  recarga?: MutableRefObject<(() => Promise<void>) | null>;
+}) {
   const [vista, setVista] = useState<Vista>("sugerencias");
   const [formato, setFormato] = useState<FormatoIdea | null>(null);
   const [ideas, setIdeas] = useState<Idea[] | null>(null);
@@ -22,11 +26,15 @@ export function Mesa({ jwt }: { jwt: string | null }) {
   const [errorIdeas, setErrorIdeas] = useState<string | null>(null);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "error"; texto: string } | null>(null);
 
-  const auth = useMemo((): Record<string, string> => (jwt ? { authorization: `Bearer ${jwt}` } : {}), [jwt]);
+  // El token rota cada hora con la misma persona adentro (App monta otra Mesa si cambia): se lee
+  // al pedir, y que rote no vuelve a cargar ni achica la lista que se esta mirando.
+  const token = useRef(jwt);
+  token.current = jwt;
+  const auth = (): Record<string, string> => (token.current ? { authorization: `Bearer ${token.current}` } : {});
 
   const cargarIdeas = useCallback(async () => {
     try {
-      const r = await fetch("/api/ideas", { headers: auth });
+      const r = await fetch("/api/ideas", { headers: auth() });
       const d = await r.json();
       if (!r.ok || d.error) throw new Error(d.error);
       setIdeas(d.filas);
@@ -35,39 +43,61 @@ export function Mesa({ jwt }: { jwt: string | null }) {
     } catch (e) {
       setErrorIdeas(e instanceof Error && e.message ? e.message : "No pudimos cargar tu banco de ideas.");
     }
-  }, [auth]);
+  }, []);
 
-  const cargarSugs = useCallback(async (desde: number, reemplazar: boolean) => {
+  // Solo vale la ultima carga pedida: cambiar de formato o recargar descarta la anterior.
+  const turno = useRef(0);
+  const ultimoModo = useRef<"inicio" | "mas" | "recarga">("inicio");
+  const cargarSugs = useCallback(async (modo: "inicio" | "mas" | "recarga", enPantalla = 0) => {
+    const mio = ++turno.current;
+    ultimoModo.current = modo;
     setCargandoSugs(true);
     setErrorSugs(null);
     try {
-      const q = new URLSearchParams({ desde: String(desde) });
-      if (formato) q.set("formato", formato);
-      const r = await fetch(`/api/ideas/sugerencias?${q}`, { headers: auth });
-      const d = await r.json();
-      if (!r.ok || d.error) throw new Error(d.error);
-      setSugs((prev) => (reemplazar ? d.filas : [...prev, ...d.filas]));
-      setQuedan(d.quedan);
+      let filas: Sugerencia[] = [], resto = 0;
+      // Al recargar se traen tantas como habia: si no, la lista ampliada se achica y salta.
+      do {
+        const q = new URLSearchParams({ desde: String((modo === "mas" ? enPantalla : 0) + filas.length) });
+        if (formato) q.set("formato", formato);
+        const r = await fetch(`/api/ideas/sugerencias?${q}`, { headers: auth() });
+        const d = await r.json();
+        if (!r.ok || d.error) throw new Error(d.error);
+        if (mio !== turno.current) return;
+        filas = [...filas, ...d.filas];
+        resto = d.filas.length ? d.quedan : 0;
+      } while (modo === "recarga" && resto > 0 && filas.length < enPantalla);
+      setSugs((prev) => (modo === "mas" ? [...prev, ...filas] : filas));
+      setQuedan(resto);
     } catch (e) {
-      if (reemplazar) setSugs([]);
+      if (mio !== turno.current) return;
+      // Las de otro formato no se quedan bajo el filtro nuevo; una recarga que falla no borra nada.
+      if (modo === "inicio") { setSugs([]); setQuedan(0); }
       setErrorSugs(e instanceof Error && e.message ? e.message : "No pudimos cargar las ideas.");
     } finally {
-      setCargandoSugs(false);
+      if (mio === turno.current) setCargandoSugs(false);
     }
-  }, [auth, formato]);
+  }, [formato]);
 
   useEffect(() => { void cargarIdeas(); }, [cargarIdeas]);
-  useEffect(() => { void cargarSugs(0, true); }, [cargarSugs]);
+  useEffect(() => { void cargarSugs("inicio"); }, [cargarSugs]);
+  useEffect(() => {
+    if (!recarga) return;
+    recarga.current = async () => { await Promise.all([cargarIdeas(), cargarSugs("recarga", sugs.length)]); };
+    return () => { recarga.current = null; };
+  }, [recarga, cargarIdeas, cargarSugs, sugs.length]);
 
-  const accion = async (fn: () => Promise<unknown>, ok: string) => {
+  /** true si se guardo. */
+  const accion = async (fn: () => Promise<unknown>, ok: string): Promise<boolean> => {
     setAviso(null);
     try {
       await fn();
-      setAviso({ tipo: "ok", texto: ok });
-      await cargarIdeas();
     } catch (e) {
       setAviso({ tipo: "error", texto: e instanceof Error ? e.message : "No se pudo guardar." });
+      return false;
     }
+    setAviso({ tipo: "ok", texto: ok });
+    await cargarIdeas();
+    return true;
   };
 
   const decidir = (s: Sugerencia, estado: EstadoIdea) => {
@@ -131,12 +161,12 @@ export function Mesa({ jwt }: { jwt: string | null }) {
             {cargandoSugs && !sugs.length ? Array.from({ length: 6 }, (_, k) => <div key={k} className="esq" style={{ height: 220 }} />) : null}
           </div>
           {errorSugs ? (
-            <Fallo texto={errorSugs} ocupado={cargandoSugs} reintentar={() => void cargarSugs(sugs.length, !sugs.length)} />
+            <Fallo texto={errorSugs} ocupado={cargandoSugs} reintentar={() => void cargarSugs(ultimoModo.current, sugs.length)} />
           ) : !cargandoSugs && !sugs.length ? (
             <div className="card" style={{ padding: "var(--e5)", color: "var(--texto-2)" }}>Ya revisaste todas las ideas de este formato. Vuelve mañana: se suman nuevas a medida que publicas y que la competencia publica.</div>
           ) : null}
           {quedan > 0 ? (
-            <button className="btn ideas-mas" disabled={cargandoSugs} onClick={() => void cargarSugs(sugs.length, false)}>
+            <button className="btn ideas-mas" disabled={cargandoSugs} onClick={() => void cargarSugs("mas", sugs.length)}>
               {cargandoSugs ? "Cargando…" : `Ver más ideas (${quedan})`}
             </button>
           ) : null}
@@ -181,7 +211,7 @@ function Fallo({ texto, ocupado = false, reintentar }: { texto: string; ocupado?
   );
 }
 
-function NuevaIdea({ onGuardar, formato }: { onGuardar: (c: object) => Promise<void>; formato: FormatoIdea | null }) {
+function NuevaIdea({ onGuardar, formato }: { onGuardar: (c: object) => Promise<boolean>; formato: FormatoIdea | null }) {
   const [titulo, setTitulo] = useState("");
   const [f, setF] = useState<FormatoIdea>(formato ?? "historia");
   const [hook, setHook] = useState("");
@@ -193,8 +223,9 @@ function NuevaIdea({ onGuardar, formato }: { onGuardar: (c: object) => Promise<v
         e.preventDefault();
         if (!titulo.trim() || ocupado) return;
         setOcupado(true);
-        await onGuardar({ titulo: titulo.trim(), formato: f, hook: hook.trim() || null });
-        setTitulo(""); setHook(""); setOcupado(false);
+        const guardada = await onGuardar({ titulo: titulo.trim(), formato: f, hook: hook.trim() || null });
+        if (guardada) { setTitulo(""); setHook(""); }
+        setOcupado(false);
       }}
     >
       <input className="control" value={titulo} maxLength={200} onChange={(e) => setTitulo(e.target.value)} placeholder="Anota una idea…" aria-label="Idea" />

@@ -5,7 +5,7 @@ import { GraficoBarras } from "../components/GraficoBarras";
 import { Tendencia } from "../components/Tendencia";
 import { MetasMes } from "../components/MetasMes";
 import { Icono, type NombreIcono } from "../components/icons";
-import { SinPublicaciones, Sincronizando } from "../components/states";
+import { horaDe, SinPublicaciones, Sincronizando } from "../components/states";
 import { useApi } from "../hooks/useApi";
 import { Calendario } from "./Calendario";
 import { diasEntre, fechaCorta, hoyEnChile, nombreMes, tareasDeHoy, type Tarea } from "../lib/tareas";
@@ -201,6 +201,11 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
       <aside className="dash-lado">
         {admin ? (
           <>
+            {/* Las ventas se piden aparte del resto del Dashboard: si su refresco falla, las cifras
+                quedan pero se dice de que hora son. Region siempre montada (NCE-063). */}
+            <p role="status" className={neg.fallaFondo ? "aviso-global dash-ventas-viejas" : "sr-only"}>
+              {neg.fallaFondo ? `No pudimos actualizar las ventas: las cifras y metas del mes son de las ${horaDe(neg.actualizado) ?? "últimas que llegaron"}. Lo intentamos de nuevo solos en un momento.` : ""}
+            </p>
             <div className="card kpi dash-dinero">
               <div className="kpi-lbl"><Icono nombre="dinero" size={13} /> Facturación del mes</div>
               <div className="kpi-val num" aria-busy={estadoNeg === "cargando"}>{estadoNeg === "ok" ? usd(mesActual?.ingresos_usd) : NADA}</div>

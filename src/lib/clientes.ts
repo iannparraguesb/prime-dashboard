@@ -28,8 +28,9 @@ async function enviar<T>(jwt: string | null, ruta: string, metodo: "POST" | "DEL
   const d = await r.json().catch(() => ({}));
   if (!r.ok || d.error) throw new Error(d.error || "No se pudo guardar.");
   // Lo guardado de Ventas quedo viejo: un refresco que venia en camino no puede pisar
-  // este cambio, y al volver a la pestaña no se parte con la ficha anterior.
-  invalidar((ruta) => /[?&]seccion=negocio\b/.test(ruta));
+  // este cambio (se descarta y se pide de nuevo), y al volver a la pestaña no se parte
+  // con la ficha anterior.
+  invalidar((ruta) => /[?&]seccion=negocio\b/.test(ruta), jwt);
   return d as T;
 }
 
