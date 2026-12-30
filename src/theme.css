@@ -1652,8 +1652,37 @@ select.control {
 .alumnos-filtros { display: flex; align-items: flex-end; gap: var(--e3); flex-wrap: wrap; margin-bottom: var(--e3); }
 .alumnos-filtros .login-campo { flex: 0 1 320px; }
 .alumnos-check { display: inline-flex; align-items: center; gap: var(--e2); color: var(--texto-2); font-size: 13px; min-height: 40px; cursor: pointer; }
+.alumnos-check input { width: 18px; height: 18px; accent-color: var(--prime-gold); }
+.alumnos-ayuda { margin: 0 0 var(--e3); color: var(--texto-2); font-size: 13px; line-height: 1.6; }
+.alumnos-cuenta { margin-left: auto; min-height: 40px; display: inline-flex; align-items: center; color: var(--texto-3); font-size: 13px; font-variant-numeric: tabular-nums; }
+.alumnos-error { align-items: center; flex-wrap: wrap; margin-bottom: var(--e3); }
+.alumnos-error span { flex: 1 1 240px; }
+.tabla-alumnos td { white-space: normal; vertical-align: top; overflow-wrap: anywhere; }
+.tabla-alumnos small { display: block; margin-top: 4px; }
+.tabla-alumnos .btn { white-space: nowrap; }
+.tabla-alumnos th:first-child, .tabla-alumnos th:nth-child(3) { width: 28%; }
+.tabla-alumnos .login-error svg, .alumnos-error svg { flex-shrink: 0; margin-top: 2px; }
+.alumnos-nombre { font-weight: 600; }
 /* Sin acceso: la fila queda atenuada, pero el boton para devolverlo se lee completo. */
-tr[data-sin-acceso] > td:not(:last-child) { color: var(--texto-3); }
+tr[data-sin-acceso] .alumnos-nombre { color: var(--texto-2); font-weight: 400; }
+/* La pregunta (o el error) va en su propia fila, pegada a la del alumno. */
+.tabla-alumnos tr[data-abierta] > td { border-bottom: 0; }
+.tabla-alumnos tr[data-abierta], .alumnos-confirmacion { background: var(--superficie-alta); }
+.alumnos-confirmacion p { margin: 0 0 var(--e3); max-width: 68ch; color: var(--texto-2); line-height: 1.6; }
+.alumnos-confirmacion strong { display: block; color: var(--texto); }
+.alumnos-confirmacion .btn[data-tono="mal"] { color: var(--mal); border-color: var(--mal); }
+@media (max-width: 760px) {
+  /* Tarjetas: en una tabla que se desplaza de lado, "Quitar acceso" quedaba fuera de la pantalla. */
+  .tabla-alumnos { min-width: 0; }
+  .tabla-alumnos, .tabla-alumnos tbody, .tabla-alumnos tr, .tabla-alumnos td { display: block; }
+  .tabla-alumnos thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tabla-alumnos tr { padding: var(--e3); border-bottom: 1px solid var(--linea); }
+  .tabla-alumnos tr[data-abierta] { border-bottom: 0; }
+  .tabla-alumnos td { padding: 4px 0; border-bottom: 0; }
+  .tabla-alumnos .btn, .alumnos-error .btn { min-height: 44px; }
+  .alumnos-check { min-height: 44px; }
+  .alumnos-filtros .login-campo { flex: 1 1 100%; }
+}
 .invitacion-codigo { font-size: 32px; font-weight: 600; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
 .login-ayuda { color: var(--texto-3); font-size: 12px; }
 .login-cambio {

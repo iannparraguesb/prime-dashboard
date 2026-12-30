@@ -191,14 +191,14 @@ test("lote: si la base no responde a tiempo, avisa que revise la tabla (504) y n
   globalThis.fetch = async () => { throw Object.assign(new Error("timeout"), { name: "TimeoutError" }); };
   const r = res();
   await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ notas: ["Ana", "Beto"] }) }, r, admin, ENV),
-    (e) => e.status === 504 && /Códigos creados/.test(e.message));
+    (e) => e.status === 504 && /Alumnos y códigos/.test(e.message));
   assert.equal(r.cuerpo, null);
 });
 
 test("un solo codigo: si la base no responde a tiempo tambien avisa que revise la tabla (504)", async () => {
   globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
   await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ nota: "Ana" }) }, res(), admin, ENV),
-    (e) => e.status === 504 && /Códigos creados/.test(e.message));
+    (e) => e.status === 504 && /Alumnos y códigos/.test(e.message));
 });
 
 test("lote: nota y notas a la vez es ambiguo y se rechaza sin tocar la base", async () => {
@@ -237,7 +237,7 @@ test("devolver acceso desbloquea la cuenta", async () => {
 });
 
 test("quitar acceso: si la base lo rechaza no se toca Auth; sin permiso, codigo sin usar o cuenta del equipo", async () => {
-  for (const [texto, estado] of [["sin_permiso", 403], ["sin_cuenta", 409], ["cuenta_del_equipo", 400], ["PGRST202", 503]]) {
+  for (const [texto, estado] of [["sin_permiso", 403], ["sin_cuenta", 409], ["cuenta_del_equipo", 400], ["cuenta_borrada", 409], ["PGRST202", 503]]) {
     const llamadas = simular({ "rpc/quitar_acceso_alumno": [400, { message: texto }] });
     await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV), (e) => e.status === estado, texto);
     assert.equal(llamadas.length, 1, `${texto}: no llega a Auth`);
@@ -247,11 +247,25 @@ test("quitar acceso: si la base lo rechaza no se toca Auth; sin permiso, codigo 
 test("quitar acceso: si Auth falla avisa que reintente (la base ya corto los datos); si Auth no responde, igual", async () => {
   simular({ "rpc/quitar_acceso_alumno": [200, ALUMNO], [`auth/v1/admin/users/${ALUMNO}`]: [500, {}] });
   await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV),
-    (e) => e.status === 502 && /bloquear su inicio de sesión/.test(e.message));
+    (e) => e.status === 502 && /bloquear su inicio de sesión/.test(e.message) && /Terminar de quitar/.test(e.message));
   globalThis.fetch = async (url) => {
     if (String(url).includes("rpc/")) return new Response(JSON.stringify(ALUMNO), { status: 200 });
     throw new Error("timeout");
   };
+  await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV), (e) => e.status === 502);
+});
+
+test("cambiar acceso: una cuenta borrada en Supabase ya no entra (quitar listo) y no se puede devolver", async () => {
+  const borrada = { [`auth/v1/admin/users/${ALUMNO}`]: [404, { code: 404, error_code: "user_not_found", msg: "User not found" }] };
+  simular({ "rpc/quitar_acceso_alumno": [200, ALUMNO], ...borrada });
+  const r = res();
+  await rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), r, admin, ENV);
+  assert.equal(r.codigo, 200);
+  simular({ "rpc/devolver_acceso_alumno": [200, ALUMNO], ...borrada });
+  await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "devolver" }), res(), admin, ENV),
+    (e) => e.status === 409 && /código nuevo/.test(e.message));
+  // Un 404 que no dice eso (URL mal configurada) no cuenta como hecho.
+  simular({ "rpc/quitar_acceso_alumno": [200, ALUMNO], [`auth/v1/admin/users/${ALUMNO}`]: [404, {}] });
   await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV), (e) => e.status === 502);
 });
 

@@ -1,40 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, Base, NADA, haceCuanto } from "../components/ui";
 import { Icono } from "../components/icons";
 import { TIEMPOS } from "../lib/tiempos";
 import { bloquearSalida } from "../lib/salida";
-
-interface Invitacion {
-  id: string;
-  nota: string;
-  creado_en: string;
-  expira_en: string;
-  usado_en: string | null;
-  revocado_en: string | null;
-  /** Con que correo se creo la cuenta (null si el codigo no se uso). */
-  correo: string | null;
-  instagram_username: string | null;
-  instagram_estado: "pendiente" | "activa" | "vencida" | "revocada" | "error" | null;
-  ultima_sincronizacion: string | null;
-  instagram_error: string | null;
-  /** Desde cuando el alumno no tiene acceso (migracion 0025). null = tiene acceso. */
-  acceso_quitado_en: string | null;
-}
+import { aplicar, filtrar, opciones, situacion, type Accion, type Invitacion } from "../lib/alumnos";
 
 /** Lo que se confirma en linea en una fila de la tabla. */
-type Accion = "revocar" | "quitar" | "devolver";
-const ACCIONES: Record<Accion, { boton: string; pregunta: string; si: string; haciendo: string; hecho: string }> = {
+const ACCIONES: Record<Accion, { pregunta: (quien: string) => string; detalle: string; si: string; haciendo: string; hecho: (quien: string) => string }> = {
   revocar: {
-    boton: "Revocar", si: "Sí, revocar", haciendo: "Revocando…", hecho: "revocado",
-    pregunta: "¿Revocar? El código deja de servir.",
+    pregunta: (q) => `¿Revocar el código de ${q}?`, detalle: "El código deja de servir. Si lo necesita, puedes crearle otro.",
+    si: "Sí, revocar", haciendo: "Revocando…", hecho: (q) => `Código de ${q} revocado`,
   },
   quitar: {
-    boton: "Quitar acceso", si: "Sí, quitar acceso", haciendo: "Quitando…", hecho: "sin acceso",
-    pregunta: "¿Quitar el acceso? No podrá entrar al panel, se desconecta su Instagram y se pausa su Espía. Sus datos quedan guardados.",
+    pregunta: (q) => `¿Quitarle el acceso a ${q}?`,
+    detalle: "No podrá entrar al panel, se desconecta su Instagram y se pausa su Espía. Sus datos quedan guardados y puedes devolverle el acceso cuando quieras.",
+    si: "Sí, quitar acceso", haciendo: "Quitando…", hecho: (q) => `${q} ya no tiene acceso`,
   },
   devolver: {
-    boton: "Devolver acceso", si: "Sí, devolver", haciendo: "Devolviendo…", hecho: "con acceso de nuevo",
-    pregunta: "¿Devolver el acceso? Podrá entrar otra vez y tendrá que volver a conectar su Instagram.",
+    pregunta: (q) => `¿Devolverle el acceso a ${q}?`,
+    detalle: "Podrá entrar con su mismo correo y clave. Tendrá que volver a conectar su Instagram y a agregar sus cuentas en Espía.",
+    si: "Sí, devolver acceso", haciendo: "Devolviendo…", hecho: (q) => `${q} tiene acceso de nuevo`,
   },
 };
 
@@ -50,42 +35,80 @@ const TOPE_LOTE = 50;
 const LARGO_NOMBRE = 120;
 const SEPARADOR = "\n\n— — —\n\n";
 
+const Tenue = ({ children }: { children: ReactNode }) => <span style={{ color: "var(--texto-3)" }}>{children}</span>;
+
 /** El ultimo paso del alumno: lo que falta para que vea su panel. */
 function instagram(x: Invitacion) {
-  if (!x.usado_en) return <span style={{ color: "var(--texto-3)" }}>{NADA}</span>;
-  // Sin acceso, el estado de Instagram no es algo que el equipo tenga que resolver.
-  if (x.acceso_quitado_en) return <span style={{ color: "var(--texto-3)" }}>desconectado</span>;
-  if (!x.instagram_estado) return <span style={{ color: "var(--texto-3)" }}>sin conectar</span>;
+  if (!x.usado_en || !x.correo) return <Tenue>{NADA}</Tenue>;
+  // Sin acceso, el estado de Instagram no es algo que el equipo tenga que resolver. El @ si
+  // hace falta: hay que sacarlo de los testers de Meta.
+  if (x.acceso_quitado_en) return <Tenue>{x.instagram_username ? `@${x.instagram_username} · ` : ""}desconectado</Tenue>;
+  if (!x.instagram_estado) return <Tenue>sin conectar</Tenue>;
   const tono = x.instagram_estado === "activa" ? "bien" : x.instagram_estado === "vencida" || x.instagram_estado === "error" ? "mal" : undefined;
   const texto = { activa: "conectado", vencida: "vencido", error: "con error", pendiente: "pendiente", revocada: "desconectado" }[x.instagram_estado];
   return (
     <>
       @{x.instagram_username ?? "?"} <Badge tono={tono}>{texto}</Badge>
+      {x.ultima_sincronizacion
+        ? <small className="dash-sub">sincronizado {haceCuanto(x.ultima_sincronizacion)}</small>
+        // Vencido o desconectado no se sincroniza: "esperando" seria prometer algo que no va a pasar.
+        : x.instagram_estado === "activa" || x.instagram_estado === "pendiente" ? <small className="dash-sub">esperando la primera sincronización</small> : null}
       {/* El motivo a la vista: en un title no lo ve nadie en el celular. */}
-      {x.instagram_error ? <small className="dash-sub" style={{ display: "block", color: "var(--mal)" }}>{x.instagram_error}</small> : null}
+      {x.instagram_error ? <small className="dash-sub" style={{ color: "var(--mal)" }}>{x.instagram_error}</small> : null}
     </>
   );
 }
 
-const fecha = (iso: string) => new Date(iso).toLocaleDateString("es-CL", { day: "numeric", month: "short", year: "numeric" });
-
-async function llamar(jwt: string | null, metodo: "GET" | "POST" | "PATCH" | "DELETE", cuerpo?: object) {
-  const r = await fetch("/api/invitaciones", {
-    method: metodo,
-    headers: { accept: "application/json", ...(cuerpo ? { "content-type": "application/json" } : {}), ...(jwt ? { authorization: `Bearer ${jwt}` } : {}) },
-    body: cuerpo ? JSON.stringify(cuerpo) : undefined,
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || d.error) throw new Error(d.error || "No se pudo completar la acción.");
-  return d;
+/** Si puede entrar, desde cuando, y lo que quedo a medias. */
+function acceso(x: Invitacion) {
+  const s = situacion(x);
+  const usado = x.usado_en ? <small className="dash-sub">desde el {fecha(x.usado_en)}{x.sin_codigo ? " · cuenta creada sin código" : ""}</small> : null;
+  switch (s) {
+    case "pendiente": return <><Badge tono="oro">Código pendiente</Badge><small className="dash-sub">vence el {fecha(x.expira_en)}</small></>;
+    case "vencido": return <><Badge tono="mal">Código vencido</Badge><small className="dash-sub">el {fecha(x.expira_en)}</small></>;
+    case "revocado": return <Badge>Código revocado</Badge>;
+    case "cuenta_borrada": return <><Badge>Cuenta borrada</Badge><small className="dash-sub">desde Supabase: ya no puede entrar</small></>;
+    case "con_acceso": return <><Badge tono="bien">Con acceso</Badge>{usado}</>;
+    case "devuelto_a_medias": return <><Badge tono="mal">Con acceso</Badge><small className="dash-sub" style={{ color: "var(--mal)" }}>no puede iniciar sesión</small></>;
+    case "sin_acceso":
+    case "quitado_a_medias": return (
+      <>
+        <Badge tono={s === "quitado_a_medias" ? "mal" : undefined}>Sin acceso desde el {fecha(x.acceso_quitado_en!)}</Badge>
+        {s === "quitado_a_medias" ? <small className="dash-sub" style={{ color: "var(--mal)" }}>todavía puede iniciar sesión</small> : null}
+      </>
+    );
+    default: { const nunca: never = s; return nunca; }
+  }
 }
 
-function estado(x: Invitacion): { t: string; tono?: "oro" | "bien" | "mal" } {
-  if (x.acceso_quitado_en) return { t: "Sin acceso", tono: "mal" };
-  if (x.usado_en) return { t: "Usado", tono: "bien" };
-  if (x.revocado_en) return { t: "Revocado" };
-  if (Date.parse(x.expira_en) < Date.now()) return { t: "Vencido", tono: "mal" };
-  return { t: "Pendiente", tono: "oro" };
+const fecha = (iso: string) => new Date(iso).toLocaleDateString("es-CL", { day: "numeric", month: "short", year: "numeric" });
+
+/** Una escritura cuya respuesta no llego pudo quedar guardada: se manda a revisar, no a reintentar (NCE-003). */
+const SIN_RESPUESTA = {
+  GET: "No pudimos conectar. Revisa tu internet e inténtalo de nuevo.",
+  POST: "No llegó la respuesta y no sabemos si se crearon los códigos. Si en la tabla aparece un «Código pendiente» con ese nombre, revócalo antes de crear otro: ese código ya no se puede ver.",
+  PATCH: "No llegó la respuesta y no sabemos si se aplicó el cambio. Revisa cómo quedó en la tabla antes de volver a intentarlo.",
+  DELETE: "No llegó la respuesta y no sabemos si se revocó. Revisa cómo quedó en la tabla antes de volver a intentarlo.",
+};
+
+async function llamar(jwt: string | null, metodo: keyof typeof SIN_RESPUESTA, cuerpo?: object) {
+  const control = new AbortController();
+  const plazo = window.setTimeout(() => control.abort(), 40000);
+  try {
+    const r = await fetch("/api/invitaciones", {
+      method: metodo,
+      signal: control.signal,
+      headers: { accept: "application/json", ...(cuerpo ? { "content-type": "application/json" } : {}), ...(jwt ? { authorization: `Bearer ${jwt}` } : {}) },
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+    }).catch(() => null);
+    // Sin JSON no contesto nuestro servidor (corte, o el 504 en HTML del hosting).
+    const d = r ? await r.json().catch(() => null) : null;
+    if (!r || !d) throw new Error(SIN_RESPUESTA[metodo]);
+    if (!r.ok || d.error) throw new Error(d.error || "No se pudo completar la acción. Inténtalo de nuevo.");
+    return d;
+  } finally {
+    window.clearTimeout(plazo);
+  }
 }
 
 /** Se saluda con el primer nombre: "Hola Ana", no "Hola Ana Pérez Soto". */
@@ -153,6 +176,11 @@ export function Alumnos({ jwt }: { jwt: string | null }) {
   const [verMensajes, setVerMensajes] = useState(false);
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** No se pudo traer la lista: o no hay tabla, o la que se ve puede estar vieja. */
+  const [errorLista, setErrorLista] = useState<string | null>(null);
+  const [recargando, setRecargando] = useState(false);
+  /** Lo que fallo al revocar, quitar o devolver. Va junto a la fila: con muchos alumnos, un aviso arriba no se ve. */
+  const [errorFila, setErrorFila] = useState<{ id: string; texto: string } | null>(null);
   /** Fila con una confirmacion abierta (revocar, quitar o devolver), y la que se esta procesando. */
   const [confirmando, setConfirmando] = useState<{ id: string; accion: Accion } | null>(null);
   const [procesandoId, setProcesandoId] = useState<string | null>(null);
@@ -166,8 +194,9 @@ export function Alumnos({ jwt }: { jwt: string | null }) {
     try {
       const d = await llamar(jwt, "GET");
       setFilas(d.filas as Invitacion[]);
+      setErrorLista(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "No se pudieron cargar las invitaciones.");
+      setErrorLista(e instanceof Error ? e.message : "No se pudo cargar la lista. Inténtalo de nuevo.");
     }
   }, [jwt]);
   useEffect(() => { void cargar(); }, [cargar]);
@@ -239,25 +268,46 @@ export function Alumnos({ jwt }: { jwt: string | null }) {
     }
   };
 
+  const reintentarLista = async () => {
+    setRecargando(true);
+    await cargar();
+    setRecargando(false);
+    // El boton que tenia el foco desaparece si funciono.
+    enfocar("alumnos-titulo");
+  };
+
+  const idAccion = (id: string, accion: Accion) => `${accion}-${id}`;
+  /** El foco vuelve a la fila, a la primera accion que le quede; si ya no se ve, al titulo. */
+  const enfocarFila = (id: string) => window.requestAnimationFrame(() => {
+    const fila = document.getElementById(`alumno-${id}`);
+    (fila?.querySelector<HTMLElement>("button") ?? document.getElementById("alumnos-titulo"))?.focus();
+  });
+
   /** Revocar un codigo sin usar, o quitar / devolver el acceso de quien ya lo uso. */
-  const confirmar = async (id: string, accion: Accion) => {
-    setError(null);
-    setProcesandoId(id);
-    const nota = filas?.find((f) => f.id === id)?.nota ?? "este alumno";
+  const confirmar = async (x: Invitacion, accion: Accion) => {
+    setErrorFila(null);
+    setProcesandoId(x.id);
+    let aviso: string;
     try {
-      if (accion === "revocar") await llamar(jwt, "DELETE", { id });
-      else await llamar(jwt, "PATCH", { id, acceso: accion });
-      setConfirmando(null);
-      await cargar();
-      anunciar(accion === "revocar" ? `Código de ${nota} revocado` : `${nota}: ${ACCIONES[accion].hecho}`);
-      enfocar("codigos-creados-titulo");
+      if (accion === "revocar") await llamar(jwt, "DELETE", { id: x.id });
+      else await llamar(jwt, "PATCH", { id: x.id, acceso: accion });
+      aviso = ACCIONES[accion].hecho(x.nota);
+      // El servidor ya lo confirmo: la fila cambia aunque recargar la lista falle.
+      setFilas((fs) => fs?.map((f) => (f.id === x.id ? aplicar(f, accion) : f)) ?? fs);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "No se pudo completar la acción.");
-      // Si la mitad se aplico (datos cortados pero Auth fallo), la tabla lo muestra.
-      await cargar();
-    } finally {
-      setProcesandoId(null);
+      aviso = e instanceof Error ? e.message : "No se pudo completar la acción. Inténtalo de nuevo.";
+      setErrorFila({ id: x.id, texto: aviso });
     }
+    // Tambien si fallo: pudo aplicarse la mitad (datos cortados, Auth no), y la tabla lo muestra.
+    await cargar();
+    setConfirmando(null);
+    setProcesandoId(null);
+    anunciar(aviso);
+    enfocarFila(x.id);
+  };
+  const cancelar = (id: string, accion: Accion) => {
+    setConfirmando(null);
+    enfocar(idAccion(id, accion));
   };
 
   /** Copia y marca como copiados los codigos que van en ese texto. */
@@ -331,11 +381,10 @@ export function Alumnos({ jwt }: { jwt: string | null }) {
       : `${nombres.length} de ${TOPE_LOTE} por vez. Se crean todos juntos o ninguno.` +
         (dobles.length ? ` Ojo: ${dobles.slice(0, 3).map((d) => `${d.nombre} aparece ${d.n} veces`).join("; ")}${dobles.length > 3 ? "; y otros" : ""}.` : "");
 
-  const sinAcceso = filas ? filas.filter((x) => x.acceso_quitado_en).length : 0;
-  const buscado = busqueda.trim().toLocaleLowerCase("es").replace(/^@/, "");
-  const visibles = (filas ?? []).filter((x) =>
-    (!ocultarSinAcceso || !x.acceso_quitado_en) &&
-    (!buscado || [x.nota, x.correo, x.instagram_username].some((v) => v?.toLocaleLowerCase("es").includes(buscado))));
+  const sinAcceso = filas?.filter((x) => situacion(x) === "sin_acceso").length ?? 0;
+  // Sin nadie que ocultar la casilla no se ve: no puede seguir filtrando a escondidas.
+  const ocultando = ocultarSinAcceso && sinAcceso > 0;
+  const visibles = filtrar(filas ?? [], busqueda, ocultando);
 
   return (
     <div className="lista" style={{ gap: "var(--e5)" }}>
@@ -497,7 +546,23 @@ export function Alumnos({ jwt }: { jwt: string | null }) {
       ) : null}
 
       <section>
-        <h2 className="sec-titulo" id="codigos-creados-titulo" tabIndex={-1}>Códigos creados</h2>
+        <h2 className="sec-titulo" id="alumnos-titulo" tabIndex={-1}>Alumnos y códigos</h2>
+        <p className="alumnos-ayuda">
+          En la fila de cada alumno puedes quitarle el acceso al panel o devolvérselo. Los códigos sin usar se revocan.
+        </p>
+        {errorLista ? (
+          <div className="login-error alumnos-error" role="alert">
+            <Icono nombre="error" size={15} />
+            <span>{errorLista}{filas ? " Lo que ves en la tabla puede no estar al día." : ""}</span>
+            <button className="btn" disabled={recargando} onClick={() => void reintentarLista()}>
+              {recargando ? "Cargando…" : filas ? "Actualizar la lista" : "Reintentar"}
+            </button>
+          </div>
+        ) : null}
+        {/* La fila del error puede haber salido de la vista (p. ej. si estan ocultos los sin acceso). */}
+        {errorFila && !visibles.some((x) => x.id === errorFila.id) ? (
+          <div className="login-error alumnos-error"><Icono nombre="error" size={15} /><span>{errorFila.texto}</span></div>
+        ) : null}
         {filas?.length ? (
           <div className="alumnos-filtros">
             <div className="login-campo" style={{ margin: 0 }}>
@@ -514,91 +579,115 @@ export function Alumnos({ jwt }: { jwt: string | null }) {
             {sinAcceso ? (
               <label className="alumnos-check">
                 <input type="checkbox" checked={ocultarSinAcceso} onChange={(e) => setOcultarSinAcceso(e.target.checked)} />
-                Ocultar los {sinAcceso} sin acceso
+                {sinAcceso === 1 ? "Ocultar al alumno sin acceso" : `Ocultar los ${sinAcceso} sin acceso`}
               </label>
             ) : null}
+            <span className="alumnos-cuenta" role="status">
+              {visibles.length === filas.length ? `${filas.length} en total` : `${visibles.length} de ${filas.length}`}
+            </span>
           </div>
         ) : null}
-        <div className="tabla-caja">
-          <table>
-            <thead>
-              <tr>
-                <th>Alumno</th>
-                <th>Código</th>
-                <th>Cuenta</th>
-                <th>Instagram</th>
-                <th>Datos</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {filas === null ? (
-                <tr><td colSpan={6}>Cargando…</td></tr>
-              ) : !filas.length ? (
-                <tr><td colSpan={6} style={{ color: "var(--texto-3)" }}>Todavía no creaste ningún código.</td></tr>
-              ) : !visibles.length ? (
-                <tr><td colSpan={6} style={{ color: "var(--texto-3)" }}>Ningún alumno coincide con la búsqueda.</td></tr>
-              ) : visibles.map((x) => {
-                const e = estado(x);
-                const procesando = procesandoId === x.id;
-                // Pendiente: se revoca el codigo. Usado: se quita (o devuelve) el acceso de la cuenta.
-                const accion: Accion | null = e.t === "Pendiente" ? "revocar" : x.acceso_quitado_en ? "devolver" : x.usado_en ? "quitar" : null;
-                const a = accion ? ACCIONES[accion] : null;
-                const abierta = confirmando?.id === x.id && confirmando.accion === accion;
-                return (
-                  <tr key={x.id} data-sin-acceso={x.acceso_quitado_en ? true : undefined}>
-                    <td>{x.nota}</td>
-                    <td>
-                      <Badge tono={e.tono}>
-                        {e.t}
-                        {x.acceso_quitado_en ? ` desde el ${fecha(x.acceso_quitado_en)}` : x.usado_en ? ` el ${fecha(x.usado_en)}` : ""}
-                      </Badge>
-                      {e.t === "Pendiente" ? <small className="dash-sub"> vence {fecha(x.expira_en)}</small> : null}
-                    </td>
-                    <td>{x.correo ?? <span style={{ color: "var(--texto-3)" }}>{NADA}</span>}</td>
-                    <td>{instagram(x)}</td>
-                    <td>
-                      {x.acceso_quitado_en
-                        ? "sin sincronizar"
-                        : x.ultima_sincronizacion
-                          ? `sincronizado ${haceCuanto(x.ultima_sincronizacion)}`
-                          : x.instagram_estado ? "esperando la primera sincronización" : NADA}
-                    </td>
-                    <td>
-                      {!accion || !a ? null : abierta ? (
-                        <div className="ig-acciones">
-                          <span className="ig-confirmar">{a.pregunta}</span>
-                          <button className="btn" disabled={procesando} onClick={() => void confirmar(x.id, accion)}>
-                            {procesando ? a.haciendo : a.si}
-                          </button>
-                          {/* El foco va a la opcion segura; al cancelar vuelve al boton que abrio la pregunta. */}
-                          <button className="btn" autoFocus disabled={procesando} onClick={() => { setConfirmando(null); enfocar(`accion-${x.id}`); }}>Cancelar</button>
-                        </div>
-                      ) : (
-                        <button
-                          className="btn"
-                          id={`accion-${x.id}`}
-                          aria-label={`${a.boton}: ${x.nota}`}
-                          disabled={procesandoId !== null}
-                          onClick={() => { setConfirmando({ id: x.id, accion }); anunciar(`${x.nota}. ${a.pregunta}`); }}
-                        >
-                          {a.boton}
-                        </button>
-                      )}
+        {filas === null && errorLista ? null : (
+          <div className="tabla-caja">
+            {/* Los roles van a mano: en el celular la tabla pasa a tarjetas (display: block) y sin ellos deja de ser tabla para el lector. */}
+            <table className="tabla-alumnos" role="table" aria-labelledby="alumnos-titulo" aria-busy={filas === null}>
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader">Alumno</th>
+                  <th role="columnheader">Acceso</th>
+                  <th role="columnheader">Instagram</th>
+                  <th role="columnheader">Acciones</th>
+                </tr>
+              </thead>
+              <tbody role="rowgroup">
+                {!visibles.length ? (
+                  <tr role="row">
+                    <td role="cell" colSpan={4} style={{ color: "var(--texto-3)" }}>
+                      {filas === null ? "Cargando…"
+                        : !filas.length ? "Todavía no hay alumnos. Crea un código arriba para invitar al primero."
+                          : !busqueda.trim() ? "Todos tus alumnos están sin acceso. Desmarca la casilla para verlos."
+                            : ocultando ? "Nadie coincide con la búsqueda entre quienes tienen acceso. Desmarca la casilla para buscar en todos."
+                              : "Nadie coincide con la búsqueda. Prueba con otra parte del nombre, el correo o el @."}
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                ) : visibles.map((x) => {
+                  const s = situacion(x);
+                  const abierta = confirmando?.id === x.id ? confirmando.accion : null;
+                  const a = abierta ? ACCIONES[abierta] : null;
+                  const procesando = procesandoId === x.id;
+                  return (
+                    <Fragment key={x.id}>
+                      <tr role="row" id={`alumno-${x.id}`} data-sin-acceso={s === "sin_acceso" || undefined} data-abierta={abierta || errorFila?.id === x.id ? true : undefined}>
+                        <td role="cell">
+                          <span className="alumnos-nombre">{x.nota}</span>
+                          {x.correo ? <small className="dash-sub">{x.correo}</small> : null}
+                        </td>
+                        <td role="cell">{acceso(x)}</td>
+                        <td role="cell">{instagram(x)}</td>
+                        <td role="cell">
+                          <div className="ig-acciones">
+                            {opciones(s).map(({ accion, boton }) => (
+                              <button
+                                key={accion}
+                                className="btn"
+                                id={idAccion(x.id, accion)}
+                                aria-label={`${boton}: ${x.nota}`}
+                                aria-expanded={abierta === accion}
+                                disabled={procesandoId !== null}
+                                onClick={() => {
+                                  if (abierta === accion) return cancelar(x.id, accion);
+                                  setErrorFila(null);
+                                  setConfirmando({ id: x.id, accion });
+                                  anunciar(`${ACCIONES[accion].pregunta(x.nota)} ${ACCIONES[accion].detalle}`);
+                                }}
+                              >
+                                {boton}
+                              </button>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                      {a && abierta ? (
+                        <tr role="row" className="alumnos-confirmacion">
+                          <td role="cell" colSpan={4}>
+                            <div
+                              role="group"
+                              aria-label={a.pregunta(x.nota)}
+                              onKeyDown={(e) => { if (e.key === "Escape" && !procesando) cancelar(x.id, abierta); }}
+                            >
+                              <p><strong>{a.pregunta(x.nota)}</strong> {a.detalle}</p>
+                              <div className="ig-acciones">
+                                <button className="btn" data-tono={abierta === "devolver" ? undefined : "mal"} disabled={procesando} onClick={() => void confirmar(x, abierta)}>
+                                  {procesando ? a.haciendo : a.si}
+                                </button>
+                                {/* El foco va a la opcion segura; al cancelar vuelve al boton que abrio la pregunta. */}
+                                <button key={abierta} className="btn" autoFocus disabled={procesando} onClick={() => cancelar(x.id, abierta)}>Cancelar</button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : errorFila?.id === x.id ? (
+                        <tr role="row" className="alumnos-confirmacion">
+                          <td role="cell" colSpan={4}>
+                            <div className="login-error"><Icono nombre="error" size={15} /><span>{errorFila.texto}</span></div>
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <Base>
         Cada código sirve para crear una sola cuenta y vence a los 14 días. Con la cuenta creada, el alumno conecta su
         Instagram y solo ve su propio contenido: nada del negocio de Leo ni de otros alumnos. Si un código se filtró,
         revócalo y crea otro. Cuando un alumno deja Prime Club, quítale el acceso: no puede volver a entrar, se borra su
-        conexión con Instagram y sus datos quedan guardados por si vuelve.
+        conexión con Instagram y sus datos quedan guardados por si vuelve. Quita también su @ de Instagram Testers en
+        Meta para liberar el cupo.
       </Base>
     </div>
   );

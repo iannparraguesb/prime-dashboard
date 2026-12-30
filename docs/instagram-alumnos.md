@@ -112,6 +112,10 @@ Migraciones `0020_sincronizacion_por_lotes.sql`, `0021_invitaciones_en_lote.sql`
 `0022_pieza_cuenta_inmutable.sql`. Son aditivas y se pueden aplicar antes o después de desplegar el código.
 Se aplican en orden. La 0022 es un arreglo de seguridad: conviene aplicarla primero (ver más abajo).
 
+La `0025_quitar_acceso_alumnos.sql` (quitar y devolver el acceso desde Ajustes → Alumnos) va después de esas
+tres. También se puede aplicar antes o después del código. Cuando ya esté aplicada, no vuelvas a aplicar 0013,
+0017 ni 0021. El procedimiento está en `docs/onboarding-alumnos.md`.
+
 **Resuelto en el código:**
 
 - **Cola de sincronización con orden fijo.** `conexiones_para_sincronizar(p_limite)` entrega primero a quien

@@ -25,7 +25,7 @@ const M0025 = await leer('0025_quitar_acceso_alumnos.sql');
 const SHIM = `
   create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
   create schema auth;
-  create table auth.users (id uuid primary key, email text);
+  create table auth.users (id uuid primary key, email varchar(255), created_at timestamptz default now(), banned_until timestamptz);
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
   grant usage on schema auth to anon, authenticated, service_role;
@@ -106,6 +106,7 @@ const U = {
   ana: '00000000-0000-4000-8000-00000000000a',
   beto: '00000000-0000-4000-8000-00000000000b',
   sinIg: '00000000-0000-4000-8000-00000000000c',
+  aMano: '00000000-0000-4000-8000-00000000000f', // creada en Supabase Auth, sin codigo
 };
 const WS = { A: '10000000-0000-4000-8000-00000000000a', B: '10000000-0000-4000-8000-00000000000b' };
 const INV = {
@@ -121,7 +122,7 @@ const db = new PGlite();
 await db.exec(SHIM);
 await db.exec(PREVIAS);
 await db.exec(`
-  insert into auth.users (id, email) values ('${U.leo}','leo@x'),('${U.lector}','lector@x'),('${U.ana}','ana@x'),('${U.beto}','beto@x'),('${U.sinIg}','nuevo@x');
+  insert into auth.users (id, email) values ('${U.leo}','leo@x'),('${U.lector}','lector@x'),('${U.ana}','ana@x'),('${U.beto}','beto@x'),('${U.sinIg}','nuevo@x'),('${U.aMano}','carla.mano@x');
   insert into public.usuario values ('${U.leo}', 'admin'), ('${U.lector}', 'lectura');
   insert into public.workspace (id, nombre, slug, tipo) values ('${WS.A}','A','alumna-a','alumno'),('${WS.B}','B','alumno-b','alumno');
   insert into public.workspace_miembro (workspace_id, usuario_id, rol, estado) values
@@ -285,4 +286,81 @@ test('la pipeline muestra a quien se le quito el acceso y la columna no la lee n
     await rechaza(q, 'select * from public.pipeline_alumnos()', /sin_permiso/);
     await rechaza(q, 'select acceso_quitado_en from public.invitacion_alumno', /permission denied/);
   });
+});
+
+test('una baja a medias se ve: la pipeline dice si el inicio de sesion esta bloqueado', async () => {
+  await como(U.leo, async (q) => {
+    const fila = async () => (await q(`select acceso_quitado_en is not null as quitado, entrada_bloqueada from public.pipeline_alumnos() where id = '${INV.ana}'`))[0];
+    assert.deepEqual(await fila(), { quitado: false, entrada_bloqueada: false });
+    await quitar(q, INV.ana);
+    // La base ya corto; Supabase Auth todavia no respondio (o fallo).
+    assert.deepEqual(await fila(), { quitado: true, entrada_bloqueada: false });
+    await q('reset role');
+    await q(`update auth.users set banned_until = now() + interval '100 years' where id = '${U.ana}'`);
+    await q('set local role authenticated');
+    assert.deepEqual(await fila(), { quitado: true, entrada_bloqueada: true });
+    await q('reset role');
+    await q(`update auth.users set banned_until = now() - interval '1 day' where id = '${U.ana}'`);
+    await q('set local role authenticated');
+    assert.equal((await fila()).entrada_bloqueada, false, 'un bloqueo vencido ya no bloquea');
+  });
+});
+
+test('una cuenta creada a mano, sin codigo, aparece y se le puede quitar y devolver el acceso', async () => {
+  // Antes: entra como cualquier alumno.
+  await como(U.aMano, async (q) => {
+    assert.ok((await q('select public.asegurar_workspace_alumno() as w'))[0].w);
+  });
+  await como(U.leo, async (q) => {
+    const filas = async () => (await q(`select id, nota, correo, sin_codigo, acceso_quitado_en from public.pipeline_alumnos()`));
+    const antes = await filas();
+    assert.deepEqual(antes.filter((f) => f.sin_codigo).map((f) => [f.id, f.nota, f.correo]), [[U.aMano, 'carla.mano', 'carla.mano@x']],
+      'solo la cuenta a mano: ni el equipo ni quien uso un codigo se repiten');
+
+    assert.equal((await quitar(q, U.aMano))[0].alumno, U.aMano);
+    const despues = await filas();
+    assert.equal(despues.length, antes.length, 'la fila no se duplica');
+    assert.ok(despues.find((f) => f.id === U.aMano).acceso_quitado_en, 'conserva el id: reintentar desde una tabla vieja sirve');
+    assert.equal((await quitar(q, U.aMano))[0].alumno, U.aMano);
+
+    await q(`select set_config('request.jwt.claim.sub', '${U.aMano}', true)`);
+    await rechaza(q, 'select public.asegurar_workspace_alumno()', /workspace_suspendido/);
+    await q(`select set_config('request.jwt.claim.sub', '${U.leo}', true)`);
+    await devolver(q, U.aMano);
+    await q(`select set_config('request.jwt.claim.sub', '${U.aMano}', true)`);
+    assert.ok((await q('select public.asegurar_workspace_alumno() as w'))[0].w);
+  });
+});
+
+test('por el id de usuario no se llega a una cuenta del equipo ni a quien ya tiene su fila', async () => {
+  await como(U.leo, async (q) => {
+    for (const id of [U.lector, U.leo, U.ana]) await rechaza(q, `select public.quitar_acceso_alumno('${id}')`, /sin_cuenta/);
+    await q('reset role');
+    assert.equal((await q('select count(*)::int as n from public.invitacion_alumno'))[0].n, Object.keys(INV).length, 'no crea filas de mas');
+  });
+});
+
+test('devolver el acceso a una cuenta borrada en Supabase lo dice y no cambia nada', async () => {
+  await como(U.leo, async (q) => {
+    await quitar(q, INV.sinIg);
+    await q('reset role');
+    await q(`delete from auth.users where id = '${U.sinIg}'`);
+    await q('set local role authenticated');
+    await rechaza(q, `select public.devolver_acceso_alumno('${INV.sinIg}')`, /cuenta_borrada/);
+    const [f] = await q(`select correo, acceso_quitado_en from public.pipeline_alumnos() where id = '${INV.sinIg}'`);
+    assert.equal(f.correo, null);
+    assert.ok(f.acceso_quitado_en);
+  });
+});
+
+test('ninguna funcion de 0025 queda para anon ni public, y todas fijan search_path', async () => {
+  const { rows } = await db.query(`select p.proname, p.prosecdef, p.proconfig, has_function_privilege('anon', p.oid, 'execute') as anon,
+      exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0) as publico
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname in ('quitar_acceso_alumno', 'devolver_acceso_alumno', 'asegurar_workspace_alumno', 'pipeline_alumnos')`);
+  assert.equal(rows.length, 4, 'una sola firma de cada una');
+  for (const f of rows) {
+    assert.deepEqual([f.prosecdef, f.anon, f.publico], [true, false, false], f.proname);
+    assert.ok(f.proconfig.some((c) => /^search_path=("")?$/.test(c)), f.proname);
+  }
 });
