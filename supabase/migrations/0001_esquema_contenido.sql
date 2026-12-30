@@ -1,3 +1,5 @@
+-- REEMPLAZADA en parte por 0026: v_pieza_tasa. Si se vuelve a aplicar este archivo, v_pieza_tasa sale de v_pieza_ultima y cada lectura recorre toda pieza_metrica. NO volver a aplicarlo
+-- sobre una base que ya tiene 0026.
 -- =============================================================================
 -- Dashboard de contenido — Prime Club / @leo_opazo
 -- Migración 1: esquema base

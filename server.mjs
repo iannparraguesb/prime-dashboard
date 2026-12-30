@@ -24,11 +24,13 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { HttpError, json, readBody, textField, uuid, rateLimit, reportError } from "./backend/security.mjs";
+import { HttpError, json, readBody, textField, uuid, rateLimit, rateLimits, reportError } from "./backend/security.mjs";
 import { sugerencias } from "./backend/ideas.mjs";
 import { rutaInstagram, dispararWorkflow } from "./backend/instagram.mjs";
 import { atribuirVentas, claveInstagram } from "./backend/atribucion.mjs";
 import { registrarAlumno, rutaInvitaciones } from "./backend/registro.mjs";
+import { identidadRecordada, recordarIdentidad, leerJwt } from "./backend/identidad.mjs";
+import { conTiempos, fase, anotar, sinMedir } from "./backend/tiempos.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(AQUI, "..", "..");
@@ -106,7 +108,11 @@ const MAX_FILAS = 10000;
 
 /** Trae una tabla o vista completa, paginando por Range para no depender del
  *  limite de filas que tenga configurado el proyecto. */
-async function traer(recurso, consulta = "select=*", jwt = null) {
+function traer(recurso, consulta = "select=*", jwt = null) {
+  return fase("consultas", leerTodo(recurso, consulta, jwt));
+}
+
+async function leerTodo(recurso, consulta, jwt) {
   const orden = { cuenta:"id", cuenta_metrica:"cuenta_id,fecha_snapshot,fuente", pieza:"post_id", pieza_metrica:"post_id,fecha_snapshot,fuente", v_pieza_ultima:"post_id", pieza_pilar:"post_id,pilar", config:"clave", v_pieza_ranking:"post_id", v_base_formato:"cuenta_id,formato", v_pilar_rendimiento:"pilar", v_efecto_palabra_clave:"pide_palabra_clave", audiencia_snapshot:"fecha_snapshot,corte,clave", historia:"historia_id", historia_metrica:"historia_id,fecha_snapshot", v_anuncio:"ad_id", v_campana:"campana,moneda", usuario:"id", negocio_gasto_diario:"fecha,campana_id", negocio_dolar:"mes", negocio_agenda:"id", negocio_lead:"id", negocio_llamada:"id", negocio_carga:"fuente", meta_mensual:"mes,metrica", cliente_ficha:"clave", cliente_nota:"creado_en.desc,id" };
   if (!consulta.includes("order=") && orden[recurso]) consulta += `&order=${orden[recurso]}`;
   const filas = [];
@@ -433,15 +439,47 @@ function faltaConfig() {
   return null;
 }
 
+// Lo que usan aPieza y el armado. Pedir la vista entera sumaba columnas que nadie lee.
+const COLS_RANKING = "post_id,permalink,fecha_publicacion,formato,primera_linea,pide_palabra_clave,palabra_clave,thumb_path," +
+  "fecha_snapshot,fuente,alcance,vistas,guardados,compartidos,comentarios,likes,seguidores_ganados,metricas_faltantes," +
+  "tasa_guardado,tasa_compartido,tasa_comentario,tasa_like,apto_ranking,base_formato,multiplicador";
+const COLS_HISTORIA = "historia_id,permalink,publicado_en,formato";
+const COLS_HISTORIA_METRICA = "historia_id,fecha_snapshot,alcance,respuestas,navegacion,visitas_perfil,seguidores_ganados,interacciones";
+const TOPE_AUDIENCIA = 500;
+
+/** Embed de la ultima metrica de cada pieza, con el mismo criterio que
+ *  v_pieza_ultima: la fecha mas nueva y, en la misma fecha, la API antes que
+ *  windsor (los dos unicos valores que admite `fuente`, en orden alfabetico).
+ *  Entra por la clave primaria, una fila por pieza. Solo para leer numeros tal
+ *  cual: tasas, piso, ventana y medianas salen de las vistas. */
+const ULTIMA_METRICA = "pieza_metrica.order=fecha_snapshot.desc,fuente.asc&pieza_metrica.limit=1";
+
+/** Espia: las cuentas ACTIVAS de una lista (quitar un competidor lo desactiva,
+ *  sus piezas siguen en la base). Primero la lista y despues solo sus datos:
+ *  antes se bajaban las piezas de todas las cuentas externas de todos los dueños. */
+async function leerCompetencia(jwt, workspaceId) {
+  // NCE-049: la lista de Espia es del equipo (workspace nulo) o de un alumno.
+  // El filtro va en la URL ademas de RLS (0018), para no mezclar listas.
+  const deWorkspace = workspaceId ? `workspace_id=eq.${uuid(workspaceId)}` : "workspace_id=is.null";
+  const vigiladas = await traer("cuenta_vigilada", `select=username&activa=is.true&${deWorkspace}&order=username`, jwt);
+  const ids = vigiladas.map((v) => encodeURIComponent(`"externa:${v.username}"`));
+  if (!ids.length) return construirCompetencia([], [], [], []);
+  const deExternas = `cuenta_id=in.(${ids.join(",")})`;
+  const [cuentas, piezas, metricas] = await Promise.all([
+    traer("cuenta", `select=id,username,es_propia&id=in.(${ids.join(",")})`, jwt),
+    traer("pieza", `select=post_id,cuenta_id,permalink,fecha_publicacion,formato,primera_linea,thumb_path,pieza_metrica(likes,comentarios)&${deExternas}&${ULTIMA_METRICA}&order=post_id.asc`, jwt),
+    traer("cuenta_metrica", `select=cuenta_id,seguidores,publicaciones,fecha_snapshot&${deExternas}&order=fecha_snapshot.desc,cuenta_id.asc,fuente.asc`, jwt),
+  ]);
+  const metricasPieza = piezas.flatMap((p) => (p.pieza_metrica ?? []).map((m) => ({ post_id: p.post_id, ...m })));
+  return construirCompetencia(cuentas, piezas, metricas, metricasPieza, vigiladas);
+}
+
 /** `cuentaId` es SIEMPRE una cuenta exacta: la de Leo para el equipo, la propia
  *  para un alumno. Nunca "todo lo que no sea competencia": con alumnos eso
  *  mezclaria sus publicaciones en el panel de Leo. */
 async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceId = null) {
   if (!cuentaId) throw new HttpError(500, "Falta la cuenta a analizar.");
   const deCuenta = `cuenta_id=eq.${encodeURIComponent(cuentaId)}`;
-  // NCE-049: la lista de Espia es del equipo (workspace nulo) o de un alumno.
-  // El filtro va en la URL ademas de RLS (0018), para no mezclar listas.
-  const deWorkspace = workspaceId ? `workspace_id=eq.${uuid(workspaceId)}` : "workspace_id=is.null";
   const necesita = (...secciones) => seccion === "completo" || secciones.includes(seccion);
   const si = (activa, recurso, consulta = "select=*") => activa ? traer(recurso, consulta, jwt) : Promise.resolve([]);
   const sinConfig = faltaConfig();
@@ -457,16 +495,31 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceI
   if (seccion === "negocio") return await construirNegocio(jwt, deCuenta);
   if (seccion === "historias") {
     const [filas, metricas] = await Promise.all([
-      traer("historia", `select=*&${deCuenta}&order=publicado_en.desc,historia_id.asc`, jwt),
+      traer("historia", `select=${COLS_HISTORIA}&${deCuenta}&order=publicado_en.desc,historia_id.asc`, jwt),
       // Sin el join, un alumno (o Leo, con cientos de alumnos) baja las metricas
       // de todas las historias visibles y choca con MAX_FILAS.
-      traer("historia_metrica", `select=*,historia!inner(cuenta_id)&historia.${deCuenta}&order=fecha_snapshot.desc,historia_id.asc`, jwt),
+      traer("historia_metrica", `select=${COLS_HISTORIA_METRICA},historia!inner(cuenta_id)&historia.${deCuenta}&order=fecha_snapshot.desc,historia_id.asc`, jwt),
     ]);
     return { historias: construirHistorias(filas, metricas) };
   }
   if (seccion === "audiencia") {
-    const [filas, cuenta] = await Promise.all([traer("audiencia_snapshot", `select=*&${deCuenta}&order=fecha_snapshot.desc,corte.asc,clave.asc`, jwt), traer("cuenta_metrica", `select=*&${deCuenta}&order=fecha_snapshot.desc&limit=1`, jwt)]);
+    // construirAudiencia usa solo la medicion mas nueva: unas 100 filas (45 ciudades,
+    // 45 paises, edad y genero). Sin tope se bajaba el historial entero, de a 1.000.
+    const [filas, cuenta] = await Promise.all([
+      traer("audiencia_snapshot", `select=corte,clave,valor,fecha_snapshot&${deCuenta}&order=fecha_snapshot.desc,corte.asc,clave.asc&limit=${TOPE_AUDIENCIA}`, jwt),
+      traer("cuenta_metrica", `select=seguidores&${deCuenta}&order=fecha_snapshot.desc,fuente.asc&limit=1`, jwt),
+    ]);
     return { audiencia: construirAudiencia(filas, cuenta[0] ?? {}) };
+  }
+
+  if (seccion === "competencia") {
+    const [competencia, piezas] = await Promise.all([
+      leerCompetencia(jwt, workspaceId),
+      // Espia usa la fecha de la ultima medicion propia como "hoy". Basta mirar lo mas nuevo.
+      traer("pieza", `select=post_id,pieza_metrica!inner(fecha_snapshot)&${deCuenta}&${ULTIMA_METRICA}&order=fecha_publicacion.desc.nullslast,post_id.asc&limit=50`, jwt),
+    ]);
+    const snapshot = piezas.map((p) => p.pieza_metrica?.[0]?.fecha_snapshot).filter(Boolean).sort().pop() ?? "";
+    return { generado: new Date().toISOString(), snapshot, competencia, ...(piezas.length ? {} : { estado_sincronizacion: "en_proceso" }) };
   }
 
   const [
@@ -479,7 +532,6 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceI
     pilarRendimiento,
     efectoPalabra,
     vinculosPilar,
-    piezasCatalogo,
     cuentas,
     cuentaMetrica,
     config,
@@ -487,57 +539,46 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceI
     audienciaFilas,
     historiasFilas,
     historiasMetricas,
-    cuentasTodas,
-    piezasExternas,
-    metricasExternas,
-    metricasCuenta,
+    competencia,
     anunciosFilas,
     campanasFilas,
-    vigiladas,
   ] = await Promise.all([
-    // Solo la cuenta propia. Desde que se cargan competidores, v_pieza_ranking
-    // tambien trae sus piezas, y contarlas inflaba n_total y metia sus posts en
-    // el calendario de Leo. La competencia se lee aparte, en su seccion.
-    traer("v_pieza_ranking", `select=*&${deCuenta}`, jwt),
-    traer("v_base_formato", `select=*&${deCuenta}`, jwt),
-    si(necesita("resumen", "piezas", "palabra-clave"), "v_pilar_rendimiento", `select=*&${deCuenta}`),
+    // Solo la cuenta propia y solo la ventana de analisis: el resto se bajaba
+    // (dos paginas de la vista mas cara, una detras de otra) para descartarlo.
+    traer("v_pieza_ranking", `select=${COLS_RANKING}&${deCuenta}&en_ventana=is.true`, jwt),
+    // Ninguna pantalla lee las medianas por formato ni por pilar: solo "completo".
+    si(necesita(), "v_base_formato", `select=*&${deCuenta}`),
+    si(necesita(), "v_pilar_rendimiento", `select=*&${deCuenta}`),
     si(necesita("palabra-clave"), "v_efecto_palabra_clave", `select=*&${deCuenta}`),
-    traer("pieza_pilar", `select=post_id,pilar,pieza!inner(cuenta_id)&pieza.${deCuenta}`, jwt),
-    // Desde la Fase 5, `pieza` tambien guarda publicaciones de la competencia
-    // (cuenta_id con prefijo `externa:`). Contarlas como catalogo de Leo
-    // inflaba n_total sin que nada avisara.
-    traer("pieza", `select=post_id,palabra_clave,cuenta_id&${deCuenta}`, jwt),
-    traer("cuenta", `select=*&id=eq.${encodeURIComponent(cuentaId)}`, jwt),
+    si(necesita("palabra-clave"), "pieza_pilar", `select=post_id,pilar,pieza!inner(cuenta_id)&pieza.${deCuenta}`),
+    traer("cuenta", `select=username,nombre,es_propia&id=eq.${encodeURIComponent(cuentaId)}`, jwt),
     // Solo la cuenta propia: sin el filtro, la fila mas reciente puede ser de
     // un competidor y el KPI "Seguidores" del Resumen muestra los de otra
     // cuenta. Paso: mostro 751.269 de @therealbrianmark en vez de 106.345.
-    traer("cuenta_metrica", `select=*&${deCuenta}&order=fecha_snapshot.desc&limit=90`, jwt),
+    traer("cuenta_metrica", `select=fecha_snapshot,seguidores,publicaciones&${deCuenta}&order=fecha_snapshot.desc,fuente.asc&limit=90`, jwt),
     traer("config", "select=clave,valor", jwt),
     // Solo el ultimo snapshot de cada pieza, que es la observacion que usa
     // v_pieza_ranking. Leer pieza_metrica entera crece un snapshot por pieza
     // por dia y paso de MAX_FILAS (422) en Publicaciones y Espia.
-    si(necesita("piezas"), "v_pieza_ultima", `select=post_id,fecha_snapshot,fuente,interacciones_totales,pieza!inner(cuenta_id)&pieza.${deCuenta}`),
-    si(necesita("audiencia"), "audiencia_snapshot", `select=corte,clave,valor,fecha_snapshot&${deCuenta}&order=fecha_snapshot.desc,corte.asc,clave.asc`),
-    si(necesita("historias", "calendario", "resumen"), "historia", `select=*&${deCuenta}`),
-    si(necesita("historias", "calendario", "resumen"), "historia_metrica", `select=*,historia!inner(cuenta_id)&historia.${deCuenta}&order=fecha_snapshot.desc,historia_id.asc`),
-    si(necesita("competencia"), "cuenta", "select=id,username,es_propia"),
-    si(necesita("competencia"), "pieza", "select=post_id,cuenta_id,permalink,fecha_publicacion,formato,primera_linea,thumb_path&cuenta_id=like.externa:*"), // eval-ok: consultas-por-cuenta cuentas externas de competidores: se leen todas a proposito y se filtran por la lista activa del dueño en construirCompetencia; leer en dos pasos (in.(…)) queda en el backlog por MAX_FILAS
-    si(necesita("competencia"), "v_pieza_ultima", "select=post_id,likes,comentarios,fecha_snapshot,pieza!inner(cuenta_id)&pieza.cuenta_id=like.externa:*"), // eval-ok: consultas-por-cuenta cuentas externas de competidores: se leen todas a proposito y se filtran por la lista activa del dueño en construirCompetencia; leer en dos pasos (in.(…)) queda en el backlog por MAX_FILAS
-    si(necesita("competencia"), "cuenta_metrica", "select=cuenta_id,seguidores,publicaciones,fecha_snapshot&cuenta_id=like.externa:*&order=fecha_snapshot.desc,cuenta_id"), // eval-ok: consultas-por-cuenta cuentas externas de competidores: se leen todas a proposito y se filtran por la lista activa del dueño en construirCompetencia; leer en dos pasos (in.(…)) queda en el backlog por MAX_FILAS
-    si(necesita("anuncios"), "v_anuncio", "select=*"),
-    si(necesita("anuncios"), "v_campana", "select=*"),
-    // Quitar un competidor lo desactiva: sus piezas siguen en la base, pero
-    // Espia y las ideas solo muestran los activos.
-    si(necesita("competencia"), "cuenta_vigilada", `select=username&activa=is.true&${deWorkspace}&order=username`),
+    si(necesita(), "v_pieza_ultima", `select=post_id,fecha_snapshot,fuente,interacciones_totales,pieza!inner(cuenta_id)&pieza.${deCuenta}`),
+    si(necesita(), "audiencia_snapshot", `select=corte,clave,valor,fecha_snapshot&${deCuenta}&order=fecha_snapshot.desc,corte.asc,clave.asc&limit=${TOPE_AUDIENCIA}`),
+    si(necesita("calendario", "resumen"), "historia", `select=${COLS_HISTORIA}&${deCuenta}`),
+    si(necesita("calendario", "resumen"), "historia_metrica", `select=${COLS_HISTORIA_METRICA},historia!inner(cuenta_id)&historia.${deCuenta}&order=fecha_snapshot.desc,historia_id.asc`),
+    necesita("sugerencias") ? leerCompetencia(jwt, workspaceId) : construirCompetencia([], [], [], []),
+    si(necesita(), "v_anuncio", "select=*"),
+    si(necesita(), "v_campana", "select=*"),
   ]);
 
   // n_total son las piezas DENTRO DE LA VENTANA de analisis (config.ventana_meses).
   // El contenido anterior sigue en la base pero no se muestra: la cuenta cambio de
   // mensaje y de tamano, asi que mezclarlo mide otra epoca.
-  const enVentana = ranking.filter((f) => f.en_ventana === true);
+  const enVentana = ranking;
+  // Sin nada en la ventana puede haber piezas mas viejas: "no publicas hace un año"
+  // no es "todavia no hay publicaciones". Solo entonces se pregunta por el resto.
+  const masViejas = ranking.length ? [] : await traer("v_pieza_ranking", `select=post_id,fecha_snapshot&${deCuenta}&order=fecha_snapshot.desc,post_id.asc&limit=1`, jwt);
   const nTotal = enVentana.length;
   const cuenta = cuentas[0] ?? {};
-  if (!ranking.length) {
+  if (!ranking.length && !masViejas.length) {
     if (cuenta.es_propia === false) {
       const cfg = Object.fromEntries(config.map((f) => [f.clave, Number(f.valor)]));
       const ultima = cuentaMetrica[0] ?? {};
@@ -607,7 +648,7 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceI
           activas: 0,
           capturadas: null,
         },
-        competencia: construirCompetencia(cuentasTodas, piezasExternas, metricasCuenta, metricasExternas, vigiladas),
+        competencia,
         token: estadoToken(),
         anuncios: construirAnuncios(anunciosFilas, campanasFilas),
         mesa,
@@ -648,7 +689,7 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceI
   // La palabra clave declarada en la tabla `pieza`. La vista de palabra clave
   // sabe derivarla del caption, pero el dato declarado siempre gana al inferido.
   const palabraPorPieza = new Map(
-    piezasCatalogo.map((p) => [p.post_id, p.palabra_clave ?? null])
+    ranking.map((f) => [f.post_id, f.palabra_clave ?? null])
   );
 
   const piezas = ranking.map((f) => aPieza(f, pilaresPorPieza, interaccionesPorPieza, palabraPorPieza));
@@ -742,7 +783,7 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceI
       "guardado: es un resultado, no un fallo del calculo.",
   };
 
-  const snapshot = ranking
+  const snapshot = [...ranking, ...masViejas]
     .map((f) => f.fecha_snapshot)
     .filter(Boolean)
     .sort()
@@ -792,7 +833,7 @@ async function construirAnalisis(jwt, seccion = "completo", cuentaId, workspaceI
     })),
     audiencia: construirAudiencia(audienciaFilas, ultima),
     historias: construirHistorias(historiasFilas, historiasMetricas),
-    competencia: construirCompetencia(cuentasTodas, piezasExternas, metricasCuenta, metricasExternas, vigiladas),
+    competencia,
     token: estadoToken(),
     anuncios: construirAnuncios(anunciosFilas, campanasFilas),
     mesa,
@@ -1017,7 +1058,8 @@ const unicoQueCalza = (k, claves) => {
 const COMISION_MERCADO_PAGO = 0.038;
 
 async function construirNegocio(jwt, deCuenta) {
-  const [gasto, dolar, agendas, leads, llamadas, cargas] = await Promise.all([
+  // Se lanza todo junto y se espera mas abajo: ninguna de estas lecturas depende de otra.
+  const principales = Promise.all([
     traer("negocio_gasto_diario", "select=*", jwt),
     traer("negocio_dolar", "select=*", jwt),
     traer("negocio_agenda", "select=*", jwt),
@@ -1025,10 +1067,12 @@ async function construirNegocio(jwt, deCuenta) {
     traer("negocio_llamada", "select=*", jwt),
     traer("negocio_carga", "select=*", jwt),
   ]);
+  principales.catch(() => {}); // si otra lectura falla antes, este rechazo no queda sin dueño
   // Sin la migracion 0015 la tabla no existe: Negocio sigue funcionando y el
   // panel avisa que las metas no estan disponibles, en vez de caerse entero.
   const sinTabla = (e) => (/PGRST205|42P01/.test(String(e?.message)) ? null : Promise.reject(e));
-  const metas = await traer("meta_mensual", "select=mes,metrica,objetivo", jwt).catch(sinTabla);
+  const metasPedidas = traer("meta_mensual", "select=mes,metrica,objetivo", jwt).catch(sinTabla);
+  metasPedidas.catch(() => {});
   // Ficha de clientes (0019). Sin la migracion, el pipeline se ve igual pero
   // la ficha avisa que todavia no puede guardar.
   const [fichas, notas] = await Promise.all([
@@ -1038,6 +1082,8 @@ async function construirNegocio(jwt, deCuenta) {
   // Solo las piezas cuyo link anoto el setter en una venta: el catalogo entero
   // son miles de filas. El like es un prefiltro; el cruce exacto lo hace
   // atribuirVentas comparando la clave completa.
+  const [gasto, dolar, agendas, leads, llamadas, cargas] = await principales;
+  const metas = await metasPedidas;
   const links = [...new Set(llamadas.filter((l) => l.resultado === "Cerró").map((l) => claveInstagram(l.detalle)).filter(Boolean))];
   const codigos = (prefijo) => links.filter((k) => k.startsWith(prefijo)).map((k) => k.slice(prefijo.length));
   const contiene = (cs) => `or=(${cs.map((c) => `permalink.like.*${c}*`).join(",")})`;
@@ -1249,7 +1295,11 @@ function normalizarUsuario(entrada) {
   return bruto.toLowerCase();
 }
 
-async function rest(recurso, { metodo = "GET", cuerpo = null, jwt, prefer } = {}) {
+function rest(recurso, opciones) {
+  return fase("consultas", pedirRest(recurso, opciones));
+}
+
+async function pedirRest(recurso, { metodo = "GET", cuerpo = null, jwt, prefer } = {}) {
   const r = await fetch(`${SUPABASE_URL}/rest/v1/${recurso}`, {
     signal: AbortSignal.timeout(12000),
     method: metodo,
@@ -1351,10 +1401,33 @@ async function salud(jwt, cuentaId) {
    HTTP
    -------------------------------------------------------------------------- */
 
-async function identidad(req) {
-  const match = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(req.headers.authorization || "");
-  if (!match) throw new HttpError(401, "Inicia sesión para continuar.");
-  const jwt = match[1];
+// RUTAS_SIN_SESION: se atienden antes de identidad(), solo con la cuota por IP.
+// RUTAS_CON_MEMORIA: lecturas que pueden usar la identidad recordada (backend/identidad.mjs). Lista
+// blanca: escribir, /api/yo, /api/instagram/* y /api/invitaciones preguntan siempre.
+const RUTAS_SIN_SESION = new Set(["/api/registro", "/api/hooks/ventas"]);
+const RUTAS_CON_MEMORIA = new Set(["/api/analisis", "/api/cabecera", "/api/catalogo", "/api/frescura", "/api/salud", "/api/ideas", "/api/ideas/sugerencias", "/api/plan", "/api/competidores"]);
+
+const jwtDe = (req) => /^Bearer ([A-Za-z0-9_.-]+)$/.exec(req.headers.authorization || "")?.[1] ?? null;
+
+/** Averigua quien es y lo deja recordado unos segundos. Un alumno sin cuenta no se
+ *  recuerda: apenas conecta su Instagram tiene que ver el cambio. */
+function identidad(jwt) {
+  if (!jwt) return averiguarIdentidad(null);
+  return recordarIdentidad(jwt, averiguarIdentidad(jwt), (u) => Boolean(u.cuentaId));
+}
+
+async function averiguarIdentidad(jwt) {
+  if (!jwt) throw new HttpError(401, "Inicia sesión para continuar.");
+  // El `sub` sin verificar solo adelanta lecturas, en paralelo con la verificacion:
+  // van con el JWT, asi que un token falso no lee nada, y abajo se exige que
+  // coincida con el usuario que confirma Supabase Auth.
+  const sub = leerJwt(jwt)?.sub;
+  const adelanto = typeof sub === "string" && /^[0-9a-f-]{36}$/i.test(sub);
+  const pedirRol = (id) => traer("usuario", `select=id,rol&id=eq.${encodeURIComponent(id)}`, jwt);
+  const pedirPropia = () => traer("cuenta", "select=id&es_propia=is.true&limit=1", jwt);
+  const [rolAntes, propiaAntes] = adelanto ? [pedirRol(sub), pedirPropia()] : [null, null];
+  // Si Auth rechaza el token, estas tambien fallan: manda el error de Auth.
+  rolAntes?.catch(() => {}); propiaAntes?.catch(() => {});
   const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
     headers: { apikey: SUPABASE_ANON_KEY, authorization: `Bearer ${jwt}` },
     signal: AbortSignal.timeout(6000),
@@ -1362,10 +1435,11 @@ async function identidad(req) {
   if (!r.ok) throw new HttpError(r.status >= 500 ? 503 : 401, "Tu sesión no está disponible. Vuelve a iniciar sesión.");
   const user = await r.json();
   if (!user.id) throw new HttpError(401, "Sesión inválida.");
-  const miembros = await traer("usuario", `select=id,rol&id=eq.${encodeURIComponent(user.id)}`, jwt);
+  if (adelanto && user.id !== sub) throw new HttpError(401, "Sesión inválida.");
+  const miembros = await (rolAntes ?? pedirRol(user.id));
   if (miembros.length) {
     // Equipo: analiza la cuenta de Leo (la unica es_propia).
-    const propia = await traer("cuenta", "select=id&es_propia=is.true&limit=1", jwt);
+    const propia = await (propiaAntes ?? pedirPropia());
     return { jwt, id: user.id, email: user.email ?? null, tipo: "equipo", rol: miembros[0].rol, cuentaId: propia[0]?.id ?? null, conexion: null };
   }
   // Alumno: solo su propia cuenta conectada. RLS de instagram_conexion ya
@@ -1382,7 +1456,7 @@ async function identidad(req) {
 // Lo que ve un alumno: su contenido y Espia con SUS competidores. El banco de
 // ideas, el plan, anuncios y ventas son del equipo.
 const SECCIONES_ALUMNO = new Set(["resumen", "calendario", "piezas", "historias", "competencia", "audiencia"]);
-const RUTAS_ALUMNO = new Set(["/api/salud", "/api/analisis", "/api/catalogo", "/api/cabecera", "/api/competidores"]);
+const RUTAS_ALUMNO = new Set(["/api/salud", "/api/analisis", "/api/catalogo", "/api/cabecera", "/api/competidores", "/api/frescura"]);
 
 /** Estado de la sincronizacion que ve el alumno (NCE-068): "esperando la
  *  primera sincronizacion" no es "no hay publicaciones". Si la conexion ya
@@ -1390,11 +1464,8 @@ const RUTAS_ALUMNO = new Set(["/api/salud", "/api/analisis", "/api/catalogo", "/
  *  siempre. Con el token vencido o con error tampoco se dice "esta conectado":
  *  el aviso global ya le pide reconectar. Publicaciones e Historias no pasan por
  *  el analisis completo, asi que se pregunta si la cuenta tiene alguna pieza. */
-async function estadoDelAlumno(d, seccion, user) {
-  if (!d.estado_sincronizacion && (seccion === "piezas" || seccion === "historias")) {
-    const hay = await traer("pieza", `select=post_id&cuenta_id=eq.${encodeURIComponent(user.cuentaId)}&limit=1`, user.jwt);
-    if (!hay.length) d.estado_sincronizacion = "en_proceso";
-  }
+async function estadoDelAlumno(d, algunaPieza, user) {
+  if (!d.estado_sincronizacion && algunaPieza && !(await algunaPieza).length) d.estado_sincronizacion = "en_proceso";
   if (d.estado_sincronizacion === "en_proceso" && user.conexion?.ultima_sincronizacion) {
     if (user.conexion.estado === "activa") d.estado_sincronizacion = "sin_publicaciones";
     else delete d.estado_sincronizacion;
@@ -1435,6 +1506,7 @@ async function atender(req, res) {
     "/api/invitaciones": ["GET", "POST", "DELETE"],
     "/api/yo": ["GET"],
     "/api/cabecera": ["GET"],
+    "/api/frescura": ["GET"],
     "/api/instagram/iniciar": ["POST"],
     "/api/instagram/callback": ["POST"],
     "/api/instagram/desconectar": ["POST"],
@@ -1444,17 +1516,41 @@ async function atender(req, res) {
   if (!permitidos.includes(req.method)) return json(res, { error: "Método no permitido." }, 405, { allow: permitidos.join(", ") });
   // Solo confiar en la cabecera de IP normalizada por Vercel. Local: socket.
   const ip = ENV.VERCEL ? req.headers["x-vercel-forwarded-for"] || "unknown" : req.socket?.remoteAddress || "local";
-  if (!await rateLimit(`ip:${ip}`, 120, ENV)) return json(res, { error: "Demasiadas solicitudes. Espera un minuto." }, 429, { "retry-after": "60" });
+  const cuotaIp = { key: `ip:${ip}`, limit: 120 };
+  const sinCuotaIp = () => json(res, { error: "Demasiadas solicitudes. Espera un minuto." }, 429, { "retry-after": "60" });
+  // Sin sesion no hay identidad que averiguar en paralelo: la cuota de IP va primero.
+  // Una ruta nueva sin sesion se agrega a RUTAS_SIN_SESION o queda sin esta cuota.
+  if (RUTAS_SIN_SESION.has(url.pathname) && !await rateLimit(cuotaIp.key, cuotaIp.limit, ENV)) return sinCuotaIp();
   // Unica ruta sin sesion: quien se registra todavia no tiene cuenta. Cuota
   // propia y baja para que adivinar codigos no sea practico.
   if (url.pathname === "/api/registro") {
     if (!await rateLimit(`registro:${ip}`, 5, ENV)) return json(res, { error: "Demasiados intentos. Espera un minuto." }, 429, { "retry-after": "60" });
     return await registrarAlumno(req, res, ENV);
   }
-  const user = await identidad(req);
-  if (!await rateLimit(`user:${user.id}:${req.method === "GET" ? "read" : "write"}`, req.method === "GET" ? 60 : 15, ENV)) {
-    return json(res, { error: "Has alcanzado el límite. Espera un minuto." }, 429, { "retry-after": "60" });
+  // Las dos cuotas se cuentan SIEMPRE antes de leer datos. La del usuario usa el id
+  // que confirmo Supabase, nunca el que dice el token.
+  const cuotaUsuario = (id) => ({ key: `user:${id}:${req.method === "GET" ? "read" : "write"}`, limit: req.method === "GET" ? 60 : 15 });
+  let user = null, okIp, okUsuario;
+  const token = jwtDe(req);
+  const recordado = token && req.method === "GET" && RUTAS_CON_MEMORIA.has(url.pathname) ? identidadRecordada(token) : null;
+  if (recordado?.usuario) {
+    // Ya se sabe quien es: las dos cuotas en un solo viaje.
+    user = recordado.usuario;
+    anotar("identidad", "memoria");
+    [okIp, okUsuario] = await fase("limite", rateLimits([cuotaIp, cuotaUsuario(user.id)], ENV));
+    if (!okIp) return sinCuotaIp();
+  } else {
+    // La cuota de IP y la identidad no dependen una de otra. Primero se responde por
+    // la cuota: un 429 gana a un 401, y los intentos sin sesion tambien cuentan.
+    const quien = fase("identidad", recordado?.promesa ?? sinMedir(() => identidad(token)));
+    quien.catch(() => {});
+    okIp = await fase("limite", rateLimit(cuotaIp.key, cuotaIp.limit, ENV));
+    if (!okIp) return sinCuotaIp();
+    user = await quien;
+    const cuota = cuotaUsuario(user.id);
+    okUsuario = await fase("limite", rateLimit(cuota.key, cuota.limit, ENV));
   }
+  if (!okUsuario) return json(res, { error: "Has alcanzado el límite. Espera un minuto." }, 429, { "retry-after": "60" });
   const { jwt, cuentaId } = user;
   if (url.pathname === "/api/yo") return json(res, yo(user));
   if (url.pathname.startsWith("/api/instagram/")) return await rutaInstagram(req, res, user, url.pathname, ENV);
@@ -1472,6 +1568,7 @@ async function atender(req, res) {
   }
   if (url.pathname === "/api/salud") return json(res, await salud(jwt, cuentaId));
   if (url.pathname === "/api/cabecera") return json(res, await cabecera(jwt, cuentaId));
+  if (url.pathname === "/api/frescura") return json(res, await frescura(user));
   if (url.pathname === "/api/analisis") {
     const seccion = url.searchParams.get("seccion") || "completo";
     if (!SECCIONES.has(seccion)) throw new HttpError(400, "La sección no es válida.");
@@ -1480,8 +1577,11 @@ async function atender(req, res) {
     if (seccion === "negocio" && user.rol !== "admin") throw new HttpError(403, "Esta sección es solo para administración.");
     // Espia de un alumno: su propia lista de competidores, no la del equipo.
     const workspaceId = user.tipo === "alumno" && seccion === "competencia" ? await workspaceEspia(jwt) : null;
+    const algunaPieza = user.tipo === "alumno" && (seccion === "piezas" || seccion === "historias")
+      ? traer("pieza", `select=post_id&cuenta_id=eq.${encodeURIComponent(cuentaId)}&limit=1`, jwt) : null;
+    algunaPieza?.catch(() => {});
     const d = await construirAnalisis(jwt, seccion, cuentaId, workspaceId);
-    if (user.tipo === "alumno" && !d.error) await estadoDelAlumno(d, seccion, user);
+    if (user.tipo === "alumno" && !d.error) await estadoDelAlumno(d, algunaPieza, user);
     if (seccion === "negocio") return json(res, d);
     if (!d.error && seccion !== "completo") {
       if (seccion === "resumen") {
@@ -1569,7 +1669,7 @@ function comprobarEscritura(r) {
 }
 
 export default async function handler(req, res) {
-  try { await atender(req, res); }
+  try { await conTiempos(res, () => atender(req, res)); }
   catch (e) { if (!res.headersSent) reportError(res, e); else res.end(); }
 }
 
@@ -1793,7 +1893,7 @@ async function listarSugerencias(params, jwt, cuentaId) {
   const desde = Number(params.get("desde") ?? 0);
   if (!Number.isInteger(desde) || desde < 0 || desde > 5000) throw new HttpError(400, "El parámetro desde no es válido.");
   const [d, usadas] = await Promise.all([
-    construirAnalisis(jwt, "competencia", cuentaId),
+    construirAnalisis(jwt, "sugerencias", cuentaId), // seccion interna: rankings propios mas Espia del equipo
     rest("idea?select=clave_sugerencia&clave_sugerencia=not.is.null&limit=5000", { jwt }),
   ]);
   if (d.error) return d;
@@ -1808,6 +1908,26 @@ async function listarSugerencias(params, jwt, cuentaId) {
 }
 
 /* --------------------------------------------------------------------------
+   Frescura: una marca por canal que cambia cuando llegan datos nuevos. El panel
+   la consulta cada tanto y solo vuelve a pedir lo pesado si la marca cambio.
+   Quien cargue ventas tiene que actualizar negocio_carga.cargado_en.
+   -------------------------------------------------------------------------- */
+async function frescura({ jwt, cuentaId, rol, conexion }) {
+  const sinTabla = (e) => (/PGRST205|42P01/.test(String(e?.message)) ? [] : Promise.reject(e));
+  const [medicion, cargas, citas] = await Promise.all([
+    traer("cuenta_metrica", `select=fecha_snapshot,fuente,seguidores,publicaciones&cuenta_id=eq.${encodeURIComponent(cuentaId)}&order=fecha_snapshot.desc,fuente.asc&limit=1`, jwt),
+    rol === "admin" ? traer("negocio_carga", "select=fuente,cargado_en", jwt) : [],
+    // Vigia del calendario (0023): opcional, sin la migracion no aporta marca.
+    rol === "admin" ? traer("negocio_cita", "select=revisada_en&order=revisada_en.desc,id.asc&limit=1", jwt).catch(sinTabla) : [],
+  ]);
+  const m = medicion[0];
+  return {
+    contenido: [m?.fecha_snapshot, m?.seguidores, m?.publicaciones, conexion?.ultima_sincronizacion].map((x) => x ?? "").join("|"),
+    negocio: rol === "admin" ? [...cargas.map((c) => `${c.fuente}=${c.cargado_en}`), citas[0]?.revisada_en ?? ""].join("|") : null,
+  };
+}
+
+/* --------------------------------------------------------------------------
    Barra superior: los cuatro numeros que se miran primero, de la cuenta de
    quien mira (Leo para el equipo, la propia para un alumno).
    -------------------------------------------------------------------------- */
@@ -1817,14 +1937,16 @@ async function cabecera(jwt, cuentaId) {
   const [cuentas, metricas, piezas] = await Promise.all([
     traer("cuenta", `select=username,nombre&id=eq.${id}`, jwt),
     traer("cuenta_metrica", `select=fecha_snapshot,seguidores&cuenta_id=eq.${id}&order=fecha_snapshot.desc&limit=60`, jwt),
-    traer("v_pieza_ranking", `select=alcance,guardados&cuenta_id=eq.${id}&fecha_publicacion=gte.${desde}`, jwt),
+    // Corre en todas las pantallas y no usa ninguna formula: lee la ultima metrica
+    // de las piezas del mes, sin pasar por la vista que calcula medianas.
+    traer("pieza", `select=post_id,pieza_metrica!inner(alcance,guardados)&cuenta_id=eq.${id}&fecha_publicacion=gte.${desde}&${ULTIMA_METRICA}&order=post_id.asc`, jwt),
   ]);
   const ultima = metricas[0];
   // Base de comparacion: la medicion mas vieja dentro de los ultimos 30 dias.
   const base = [...metricas].reverse().find((m) => m.fecha_snapshot >= desde && aNumero(m.seguidores) !== null);
   const seguidores = aNumero(ultima?.seguidores);
   const suma = (k) => {
-    const v = piezas.map((p) => aNumero(p[k])).filter((x) => x !== null);
+    const v = piezas.map((p) => aNumero(p.pieza_metrica?.[0]?.[k])).filter((x) => x !== null);
     return v.length ? v.reduce((a, b) => a + b, 0) : null;
   };
   return {
