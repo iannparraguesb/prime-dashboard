@@ -51,11 +51,8 @@ jobs:
       - name: Meta Ads (anuncios)
         if: ${{ !cancelled() }}
         run: python3 tools/meta_a_supabase.py
-      - name: Resultados del sheet del setter a GHL (etapas de SALES - TEAM)
-        if: ${{ !cancelled() }}
-        run: |
-          python3 -m pip install --quiet openpyxl
-          python3 tools/setter_a_ghl.py --aplicar
+      # Las etapas de GHL las mueve sync-ventas.yml: dos workflows creando
+      # oportunidades a la vez podrían duplicarlas.
       - name: Negocio (gasto Meta + GHL + sheet del setter)
         if: ${{ !cancelled() }}
         run: |

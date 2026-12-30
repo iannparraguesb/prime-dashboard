@@ -56,6 +56,32 @@ def upsert(tabla, filas):
     print(f"  {tabla}: {len(filas)} filas")
 
 
+def leer(tabla, consulta):
+    """Todas las filas, de a 1.000 (el tope de PostgREST), ordenadas por id."""
+    filas = []
+    while True:
+        req = urllib.request.Request(f"{URL}/{tabla}?{consulta}&order=id&limit=1000&offset={len(filas)}",
+                                     headers={"apikey": KEY, "Authorization": f"Bearer {KEY}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                lote = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"GET {tabla}: HTTP {e.code}") from None
+        filas += lote
+        if len(lote) < 1000:
+            return filas
+
+
+def sincronizar(tabla, filtro, filas):
+    """Deja el tramo igual a `filas` sin vaciarlo nunca: primero inserta o actualiza,
+    después borra solo lo que ya no está en la fuente. El panel puede leer en medio."""
+    upsert(tabla, filas)
+    vigentes = {f["id"] for f in filas}
+    sobran = [x["id"] for x in leer(tabla, f"select=id&{filtro}") if x["id"] not in vigentes]
+    for i in range(0, len(sobran), 100):
+        rest("DELETE", f"{tabla}?id=in.({','.join(sobran[i:i + 100])})", prefer="return=minimal")
+
+
 def reemplazar(tabla, filtro, filas):
     """Borra el tramo que se vuelve a cargar y lo inserta completo: así una fila borrada en la fuente desaparece."""
     rest("DELETE", f"{tabla}?{filtro}", prefer="return=minimal")
@@ -107,6 +133,19 @@ def cobertura(fuente, desde, hasta, nota):
                               "cargado_en": dt.datetime.now(dt.timezone.utc).isoformat(), "nota": nota}])
 
 
+def cargar_agendas(crudo, etapas, desde):
+    agendas = []
+    for o in crudo:
+        f = fx.fila_oportunidad(o, etapas)
+        if f["creado"] < desde:
+            continue
+        agendas.append({"id": o["id"], "creado": f["creado"], "cambio_etapa": f["cambio_etapa"], "nombre": f["nombre"],
+                        "fuente_ghl": f["fuente_ghl"], "origen": f["origen"], "utm_source": f["utm_source"],
+                        "utm_medium": f["utm_medium"], "utm_campaign": f["utm_campaign"], "utm_content": f["utm_content"],
+                        "pipeline": f["pipeline"], "etapa": f["etapa"], "estado": f["estado"], "valor": f["valor"]})
+    sincronizar("negocio_agenda", f"creado=gte.{desde}", agendas)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--desde", default="2026-09-01")
@@ -146,14 +185,7 @@ def main():
     except (RuntimeError, KeyError) as e:
         print(f"  ! GHL no respondió ({e}). No se carga nada de GHL; el panel conserva la cobertura anterior.", file=sys.stderr)
     else:
-        agendas = []
-        for o in crudo:
-            f = fx.fila_oportunidad(o, etapas)
-            agendas.append({"id": o["id"], "creado": f["creado"], "cambio_etapa": f["cambio_etapa"], "nombre": f["nombre"],
-                            "fuente_ghl": f["fuente_ghl"], "origen": f["origen"], "utm_source": f["utm_source"],
-                            "utm_medium": f["utm_medium"], "utm_campaign": f["utm_campaign"], "utm_content": f["utm_content"],
-                            "pipeline": f["pipeline"], "etapa": f["etapa"], "estado": f["estado"], "valor": f["valor"]})
-        reemplazar("negocio_agenda", f"creado=gte.{a.desde}", agendas)
+        cargar_agendas(crudo, etapas, a.desde)
         leads = []
         for c in contactos:
             at = c.get("attributionSource") or {}

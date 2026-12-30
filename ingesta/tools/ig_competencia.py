@@ -37,6 +37,7 @@ import datetime
 import json
 import pathlib
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -82,6 +83,16 @@ def rest(recurso, cuerpo=None, metodo="GET", prefer=None):
 
 
 def descubrir(username, n=50):
+    """Dos intentos: Instagram a veces responde "Invalid user id" a una cuenta que
+    existe y que al rato contesta bien (visto el 16-dic-2026)."""
+    datos, err = _descubrir(username, n)
+    if err and "no existe" not in err and "permiso" not in err:
+        time.sleep(5)
+        datos, err = _descubrir(username, n)
+    return datos, err
+
+
+def _descubrir(username, n):
     """business_discovery. Devuelve (datos, error_legible)."""
     campos = (f"business_discovery.username({username})"
               "{username,name,followers_count,media_count,biography,profile_picture_url,"
@@ -297,7 +308,9 @@ def main():
     if ok:
         print("  Recuerda: de estas cuentas NO hay alcance ni guardados. Solo likes y")
         print("  comentarios, por eso no entran a los rankings del contenido propio.")
-    return 0 if fallos == 0 else 1
+    # Una cuenta ajena que Instagram no entrega ya queda avisada en Espía. Rojo solo
+    # si no respondió ninguna: eso es el token o Instagram, no un competidor.
+    return 1 if fallos and not ok else 0
 
 
 if __name__ == "__main__":
