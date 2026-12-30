@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { horaCorta } from "../ui";
 import { Icono } from "../icons";
 import { antiguedad, frescuraDe } from "../../lib/ventas";
@@ -10,25 +10,40 @@ const diaMes = (iso: string) => `${Number(iso.slice(8, 10))} ${MES[Number(iso.sl
 
 /** Cuándo se cargó cada fuente de la pestaña, por separado. Si una se atrasa se nombra
  *  y se dice qué puede faltar: el resto de las cifras no lo delata. */
-export function Frescura({ cobertura, recargar }: { cobertura: DatosNegocio["cobertura"]; recargar: () => void }) {
+export function Frescura({ cobertura, comprobado, recargar }: {
+  cobertura: DatosNegocio["cobertura"];
+  /** Última vez que se comprobó que esto es lo más nuevo. No es "cuándo cambió": una respuesta
+   *  igual a la anterior también comprueba, y si la fuente sigue vieja, la atrasada es ella. */
+  comprobado: Date | null;
+  recargar: () => void;
+}) {
   const [ahora, setAhora] = useState(() => Date.now());
   // La edad sigue corriendo con la pestaña abierta: "hace 5 min" no puede quedar fijo por horas.
   useEffect(() => {
     const t = window.setInterval(() => setAhora(Date.now()), 60_000);
     return () => window.clearInterval(t);
   }, []);
-  // Cuándo llegaron estos datos al navegador.
-  const recibido = useMemo(() => Date.now(), [cobertura]);
-  const momento = Math.max(ahora, recibido);
+  const visto = comprobado?.getTime() ?? ahora;
+  const momento = Math.max(ahora, visto);
 
-  // El atraso se juzga al recibir los datos: si la que envejeció es esta pantalla, no se culpa a la fuente.
-  const fuentes = frescuraDe(cobertura, recibido);
+  // El atraso se juzga a la hora de la última comprobación: si la que envejeció es esta pantalla
+  // (sin conexión, o la pestaña estuvo oculta), no se culpa a la fuente.
+  const fuentes = frescuraDe(cobertura, visto);
   const atrasadas = fuentes.filter((f) => f.estado === "atrasada");
   const sinCarga = fuentes.filter((f) => f.estado === "sin_carga");
   const pantallaVieja = !atrasadas.length && frescuraDe(cobertura, momento).some((f) => f.estado === "atrasada");
 
+  // "Traer lo último" desaparece cuando funciona: el foco sigue en la sección, no en <body> (NCE-063).
+  const seccion = useRef<HTMLElement>(null);
+  const pedido = useRef(false);
+  useEffect(() => {
+    if (pantallaVieja || !pedido.current) return;
+    pedido.current = false;
+    if (document.activeElement === document.body) seccion.current?.focus({ preventScroll: true });
+  }, [pantallaVieja]);
+
   return (
-    <section className="neg-frescura" aria-label="Última carga de cada fuente">
+    <section ref={seccion} tabIndex={-1} className="neg-frescura" aria-label="Última carga de cada fuente">
       <ul>
         {fuentes.map((f) => (
           <li key={f.fuente} data-estado={f.estado}>
@@ -56,12 +71,12 @@ export function Frescura({ cobertura, recargar }: { cobertura: DatosNegocio["cob
           {sinCarga.map((f) => (
             <p key={f.fuente}><strong>{f.nombre}:</strong> todavía no se carga. Aquí faltan {f.trae}.</p>
           ))}
-          <p>Si sigue igual más tarde, avísale a quien mantiene el panel. Lo que edites en la fuente no se pierde.</p>
+          <p>{atrasadas.length ? "Es más de lo que suele tardar: avísale" : "Si sigue igual más tarde, avísale"} a quien mantiene el panel. Lo que edites en la fuente no se pierde.</p>
         </div>
       ) : pantallaVieja ? (
         <div className="neg-frescura-aviso">
           <p>Esta pantalla lleva un rato abierta y puede haber datos más nuevos.</p>
-          <button className="btn btn-mini" onClick={recargar}>Traer lo último</button>
+          <button className="btn btn-mini" onClick={() => { pedido.current = true; recargar(); }}>Traer lo último</button>
         </div>
       ) : (
         <p className="neg-frescura-nota">{TIEMPOS.ventas}</p>

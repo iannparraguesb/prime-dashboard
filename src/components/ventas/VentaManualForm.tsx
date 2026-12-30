@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Icono } from "../icons";
+import { useDialogo } from "../../hooks/useDialogo";
 import { claveInstagram, hoy, nuevoId, type VentaManual } from "../../lib/ventas";
 
 const ES = "es-CL";
@@ -12,110 +13,110 @@ const numero = (t: string) => {
   return Number.isFinite(n) ? n : null;
 };
 
+interface Campos {
+  cliente: string; email: string; fecha: string; monto: string; moneda: "USD" | "CLP"; plan: string;
+  fuente: string; medio: string; campana: string; contenido: string; pieza: string; notas: string;
+}
+
+const camposDe = (v: VentaManual | null): Campos => ({
+  cliente: v?.cliente ?? "",
+  email: v?.email ?? "",
+  fecha: v?.fecha ?? hoy(),
+  monto: v ? String(v.monto_clp ?? v.monto_usd ?? "") : "",
+  moneda: v?.monto_clp ? "CLP" : "USD",
+  plan: v?.plan ?? "",
+  fuente: v?.utm_source ?? "",
+  medio: v?.utm_medium ?? "",
+  campana: v?.utm_campaign ?? "",
+  contenido: v?.utm_content ?? "",
+  pieza: v?.pieza_url ?? "",
+  notas: v?.notas ?? "",
+});
+
 /** Formulario de venta cargada a mano. La moneda por defecto es USD (el ticket
  *  de Prime se piensa en dólares); si se escribe en CLP se convierte con el
- *  dólar del mes de la venta, el mismo que usa el resto del tablero. */
+ *  dólar del mes de la venta, el mismo que usa el resto del tablero.
+ *  Se monta al abrirse: el padre no lo deja puesto cerrado. */
 export function VentaManualForm({
-  abierto, inicial, dolar, alCerrar, alGuardar,
+  inicial, dolar, alCerrar, alGuardar,
 }: {
-  abierto: boolean;
   inicial: VentaManual | null;
   dolar: { mes: string; clp_por_usd: number | null }[];
   alCerrar: () => void;
   alGuardar: (v: VentaManual) => void;
 }) {
-  const primerCampo = useRef<HTMLInputElement | null>(null);
-  const [cliente, setCliente] = useState("");
-  const [email, setEmail] = useState("");
-  const [fecha, setFecha] = useState(hoy());
-  const [montoTxt, setMontoTxt] = useState("");
-  const [moneda, setMoneda] = useState<"USD" | "CLP">("USD");
-  const [plan, setPlan] = useState("");
-  const [fuente, setFuente] = useState("");
-  const [medio, setMedio] = useState("");
-  const [campana, setCampana] = useState("");
-  const [contenido, setContenido] = useState("");
-  const [pieza, setPieza] = useState("");
-  const [notas, setNotas] = useState("");
+  const caja = useRef<HTMLDivElement | null>(null);
+  const [base] = useState(() => camposDe(inicial));
+  const [c, setC] = useState(base);
   const [error, setError] = useState<string | null>(null);
+  const [preguntando, setPreguntando] = useState(false);
+  const volverA = useRef<HTMLElement | null>(null);
+  const sucio = (Object.keys(base) as (keyof Campos)[]).some((k) => c[k] !== base[k]);
+  const campo = (k: keyof Campos) => ({
+    value: c[k],
+    onChange: (ev: { target: { value: string } }) => { const v = ev.target.value; setC((x) => ({ ...x, [k]: v })); },
+  });
 
+  const { fecha, moneda } = c;
   const tc = useMemo(() => {
     const delMes = dolar.find((d) => d.mes.slice(0, 7) === fecha.slice(0, 7)) ?? dolar[dolar.length - 1];
     return typeof delMes?.clp_por_usd === "number" ? delMes.clp_por_usd : null;
   }, [dolar, fecha]);
 
-  useEffect(() => {
-    if (!abierto) return;
-    setCliente(inicial?.cliente ?? "");
-    setEmail(inicial?.email ?? "");
-    setFecha(inicial?.fecha ?? hoy());
-    setMontoTxt(
-      inicial ? String(inicial.monto_clp ?? inicial.monto_usd ?? "") : "",
-    );
-    setMoneda(inicial?.monto_clp ? "CLP" : "USD");
-    setPlan(inicial?.plan ?? "");
-    setFuente(inicial?.utm_source ?? "");
-    setMedio(inicial?.utm_medium ?? "");
-    setCampana(inicial?.utm_campaign ?? "");
-    setContenido(inicial?.utm_content ?? "");
-    setPieza(inicial?.pieza_url ?? "");
-    setNotas(inicial?.notas ?? "");
-    setError(null);
-    const t = window.setTimeout(() => primerCampo.current?.focus(), 30);
-    return () => window.clearTimeout(t);
-  }, [abierto, inicial]);
+  /** Escape, el fondo, la X y Cancelar: con algo escrito se pregunta antes (NCE-060). */
+  const cerrar = () => {
+    if (!sucio) return alCerrar();
+    if (preguntando) return seguir();
+    volverA.current = document.activeElement as HTMLElement | null;
+    setPreguntando(true);
+  };
+  const seguir = () => {
+    setPreguntando(false);
+    const destino = volverA.current;
+    window.requestAnimationFrame(() => (destino?.isConnected && destino !== document.body ? destino : caja.current?.querySelector<HTMLElement>("[data-foco-inicial]"))?.focus());
+  };
+  useDialogo(caja, cerrar, "pipeline-titulo");
 
-  useEffect(() => {
-    if (!abierto) return;
-    const esc = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") alCerrar();
-    };
-    window.addEventListener("keydown", esc);
-    return () => window.removeEventListener("keydown", esc);
-  }, [abierto, alCerrar]);
-
-  if (!abierto) return null;
-
-  const monto = numero(montoTxt);
+  const monto = numero(c.monto);
   const montoUsd = monto === null ? null : moneda === "USD" ? monto : tc ? Math.round((monto / tc) * 100) / 100 : null;
-  const linkPieza = pieza.trim();
+  const linkPieza = c.pieza.trim();
   const piezaValida = !linkPieza || Boolean(claveInstagram(linkPieza));
 
   const guardar = () => {
-    if (!cliente.trim()) return setError("Escribe el nombre del cliente.");
+    if (!c.cliente.trim()) return setError("Escribe el nombre del cliente.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return setError("La fecha no es válida.");
-    if (montoTxt.trim() && monto === null) return setError("El monto no es un número.");
+    if (c.monto.trim() && monto === null) return setError("El monto no es un número.");
     if (monto !== null && monto < 0) return setError("El monto no puede ser negativo.");
     if (moneda === "CLP" && monto !== null && !tc) return setError("No hay dólar del mes para convertir CLP. Cárgala en USD.");
     if (!piezaValida) return setError("El link de la pieza no parece de Instagram. Déjalo vacío si no lo tienes.");
 
     alGuardar({
       id: inicial?.id ?? nuevoId(),
-      cliente: cliente.trim(),
-      email: email.trim() || null,
+      cliente: c.cliente.trim(),
+      email: c.email.trim() || null,
       fecha,
       monto_usd: montoUsd,
       monto_clp: monto !== null && moneda === "CLP" ? monto : null,
-      plan: plan.trim() || null,
-      utm_source: fuente.trim() || null,
-      utm_medium: medio.trim() || null,
-      utm_campaign: campana.trim() || null,
-      utm_content: contenido.trim() || null,
+      plan: c.plan.trim() || null,
+      utm_source: c.fuente.trim() || null,
+      utm_medium: c.medio.trim() || null,
+      utm_campaign: c.campana.trim() || null,
+      utm_content: c.contenido.trim() || null,
       pieza_url: linkPieza || null,
-      notas: notas.trim() || null,
+      notas: c.notas.trim() || null,
       creado_en: inicial?.creado_en ?? new Date().toISOString(),
     });
   };
 
   return (
-    <div className="vmano-fondo" role="presentation" onMouseDown={(ev) => { if (ev.target === ev.currentTarget) alCerrar(); }}>
-      <div className="vmano-caja" role="dialog" aria-modal="true" aria-labelledby="vmano-titulo">
+    <div className="vmano-fondo" role="presentation" onMouseDown={(ev) => { if (ev.target === ev.currentTarget) { ev.preventDefault(); cerrar(); } }}>
+      <div ref={caja} className="vmano-caja" role="dialog" aria-modal="true" aria-labelledby="vmano-titulo">
         <header className="vmano-cabecera">
           <div>
             <h2 id="vmano-titulo">{inicial ? "Editar venta" : "Registrar una venta"}</h2>
             <p>Para las ventas que no llegan solas al panel: cerradas por DM, por teléfono o fuera de GHL.</p>
           </div>
-          <button className="vmano-cerrar" onClick={alCerrar} aria-label="Cerrar">
+          <button className="vmano-cerrar" onClick={cerrar} aria-label="Cerrar">
             <Icono nombre="error" size={18} />
           </button>
         </header>
@@ -125,21 +126,21 @@ export function VentaManualForm({
             <legend>La venta</legend>
             <label className="vmano-campo">
               <span>Cliente *</span>
-              <input ref={primerCampo} value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder="Nombre y apellido" />
+              <input data-foco-inicial {...campo("cliente")} placeholder="Nombre y apellido" />
             </label>
             <label className="vmano-campo">
               <span>Correo</span>
-              <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="cliente@correo.com" inputMode="email" />
+              <input {...campo("email")} placeholder="cliente@correo.com" inputMode="email" />
             </label>
             <label className="vmano-campo">
               <span>Fecha</span>
-              <input type="date" value={fecha} max={hoy()} onChange={(e) => setFecha(e.target.value)} />
+              <input type="date" max={hoy()} {...campo("fecha")} />
             </label>
             <div className="vmano-campo vmano-monto">
               <span>Monto</span>
               <div className="vmano-monto-fila">
-                <input value={montoTxt} onChange={(e) => setMontoTxt(e.target.value)} placeholder="997" inputMode="decimal" aria-label="Monto" />
-                <select value={moneda} onChange={(e) => setMoneda(e.target.value as "USD" | "CLP")} aria-label="Moneda">
+                <input {...campo("monto")} placeholder="997" inputMode="decimal" aria-label="Monto" />
+                <select {...campo("moneda")} aria-label="Moneda">
                   <option value="USD">USD</option>
                   <option value="CLP">CLP</option>
                 </select>
@@ -152,7 +153,7 @@ export function VentaManualForm({
             </div>
             <label className="vmano-campo">
               <span>Plan o producto</span>
-              <input value={plan} onChange={(e) => setPlan(e.target.value)} placeholder="Prime Club, mentoría, etc." />
+              <input {...campo("plan")} placeholder="Prime Club, mentoría, etc." />
             </label>
           </fieldset>
 
@@ -161,39 +162,50 @@ export function VentaManualForm({
             <p className="vmano-ayuda vmano-ancho">Si el link tenía UTM, copia aquí sus valores en este orden: source, medium, campaign y content.</p>
             <label className="vmano-campo">
               <span>Fuente</span>
-              <input value={fuente} onChange={(e) => setFuente(e.target.value)} list="vmano-fuentes" placeholder="instagram" />
+              <input {...campo("fuente")} list="vmano-fuentes" placeholder="instagram" />
               <datalist id="vmano-fuentes">{FUENTES.map((f) => <option key={f} value={f} />)}</datalist>
             </label>
             <label className="vmano-campo">
               <span>Medio</span>
-              <input value={medio} onChange={(e) => setMedio(e.target.value)} list="vmano-medios" placeholder="dm" />
+              <input {...campo("medio")} list="vmano-medios" placeholder="dm" />
               <datalist id="vmano-medios">{MEDIOS.map((m) => <option key={m} value={m} />)}</datalist>
             </label>
             <label className="vmano-campo">
               <span>Campaña</span>
-              <input value={campana} onChange={(e) => setCampana(e.target.value)} placeholder="dm-ads-ago" />
+              <input {...campo("campana")} placeholder="dm-ads-ago" />
             </label>
             <label className="vmano-campo">
               <span>Anuncio o pieza</span>
-              <input value={contenido} onChange={(e) => setContenido(e.target.value)} placeholder="reel-testimonio-ricardo" />
+              <input {...campo("contenido")} placeholder="reel-testimonio-ricardo" />
             </label>
             <label className={`vmano-campo vmano-ancho ${!piezaValida ? "vmano-error" : ""}`}>
               <span>Link de la publicación o historia</span>
-              <input value={pieza} onChange={(e) => setPieza(e.target.value)} placeholder="https://www.instagram.com/reel/…" />
-              <small>Con esto la venta entra a "Qué contenido vendió" y se puede replicar.</small>
+              <input {...campo("pieza")} placeholder="https://www.instagram.com/reel/…" />
+              <small>Queda anotado en esta venta. “Qué contenido vendió” no la cuenta: esa lista sale del sheet.</small>
             </label>
             <label className="vmano-campo vmano-ancho">
               <span>Notas</span>
-              <textarea value={notas} onChange={(e) => setNotas(e.target.value)} rows={2} placeholder="Objeción, seguimiento, contexto" />
+              <textarea {...campo("notas")} rows={2} placeholder="Objeción, seguimiento, contexto" />
             </label>
           </fieldset>
         </div>
 
         {error ? <p className="login-error" role="alert">{error}</p> : null}
 
+        {preguntando ? (
+          <div className="vmano-confirmar" role="group" aria-labelledby="vmano-pregunta">
+            <p id="vmano-pregunta" role="alert"><strong>¿Cerrar sin guardar?</strong> Se pierde lo que escribiste.</p>
+            <div className="ig-acciones">
+              <button className="btn" data-tono="mal" onClick={alCerrar}>Sí, cerrar</button>
+              {/* El foco va a la opción segura; al cancelar vuelve a donde estabas. */}
+              <button className="btn" autoFocus onClick={seguir}>Seguir escribiendo</button>
+            </div>
+          </div>
+        ) : null}
+
         <footer className="vmano-pie">
           <span className="vmano-aviso">Se guarda solo en este navegador: el equipo no la ve y no se envía a GHL.</span>
-          <button className="btn" onClick={alCerrar}>Cancelar</button>
+          <button className="btn" onClick={cerrar}>Cancelar</button>
           <button className="btn btn-primario" onClick={guardar}>{inicial ? "Guardar cambios" : "Guardar venta"}</button>
         </footer>
       </div>

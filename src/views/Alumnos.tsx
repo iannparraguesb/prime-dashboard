@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { Badge, Base, NADA, haceCuanto } from "../components/ui";
 import { Icono } from "../components/icons";
 import { TIEMPOS } from "../lib/tiempos";
@@ -154,7 +154,11 @@ const plural = (n: number, uno: string, varios: string) => (n === 1 ? uno : vari
 
 /** Invitar alumnos: un codigo de un solo uso por persona, de a uno o por lista.
  *  El codigo se ve una vez, al crearlo; en la base queda solo su hash. */
-export function Alumnos({ jwt }: { jwt: string | null }) {
+export function Alumnos({ jwt, recarga }: {
+  jwt: string | null;
+  /** Lo que hace "Volver a cargar" de la barra superior mientras esta vista esta abierta. */
+  recarga?: MutableRefObject<(() => Promise<void>) | null>;
+}) {
   const [filas, setFilas] = useState<Invitacion[] | null>(null);
   const [varios, setVarios] = useState(false);
   const [nota, setNota] = useState("");
@@ -200,6 +204,11 @@ export function Alumnos({ jwt }: { jwt: string | null }) {
     }
   }, [jwt]);
   useEffect(() => { void cargar(); }, [cargar]);
+  useEffect(() => {
+    if (!recarga) return;
+    recarga.current = cargar;
+    return () => { recarga.current = null; };
+  }, [recarga, cargar]);
 
   const pendientes = nuevos ? nuevos.filter((x) => !copiados.has(x.codigo)).length : 0;
 

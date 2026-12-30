@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "./hooks/useApi";
 import { useYo } from "./hooks/useYo";
 import { useFrescura } from "./hooks/useFrescura";
-import { claveDe, visitar } from "./lib/cache";
+import { claveDe, revalidar, visitar } from "./lib/cache";
 import { useTema } from "./hooks/useTema";
 import { ConectarInstagram, RegresoInstagram } from "./views/Instagram";
 import { useSesion } from "./hooks/useSesion";
@@ -112,20 +112,45 @@ export default function App() {
     : permitida(seccion) ? seccion : "resumen";
   // Estas vistas no leen /api/analisis: cada una trae lo suyo.
   const sinAnalisis = vista === "instagram" || vista === "alumnos" || vista === "mesa";
-  const estado = useApi<Analisis>(`/api/analisis?seccion=${vista}`, yo && !sinAnalisis ? jwt : null);
+  const ruta = `/api/analisis?seccion=${vista}`;
+  const estado = useApi<Analisis>(ruta, yo && !sinAnalisis ? jwt : null);
+  // Una direccion que esta persona no puede ver (#negocio con rol de lectura) mostraba el
+  // Dashboard con la direccion de otra seccion. El alumno sin conectar conserva la que pidio:
+  // la pantalla la nombra, y se abre al conectar.
+  const noPermitida = !!yo && !permitida(seccion);
+  useEffect(() => {
+    if (!noPermitida) return;
+    // eval-ok: ui-salida-protegida solo iguala el estado y la direccion a la vista que ya esta en pantalla: no desmonta nada
+    setSeccion(vista);
+    window.history.replaceState(null, "", `#${vista}`);
+  }, [noPermitida, vista]);
+  // "Volver a cargar" vale para todo lo que esta en pantalla: el analisis de la seccion, lo que
+  // la vista pide aparte (el catalogo, las ventas del Dashboard) y las que traen lo suyo solas.
+  const recargaVista = useRef<(() => Promise<void>) | null>(null);
+  const [recargandoVista, setRecargandoVista] = useState(false);
+  const recargarAnalisis = estado.recargar;
+  const recargarTodo = useCallback(() => {
+    recargarAnalisis();
+    if (jwt) revalidar(jwt, (r) => r !== ruta && r !== "/api/cabecera"); // la barra ya pide la cabecera
+    if (!recargaVista.current) return;
+    setRecargandoVista(true);
+    void recargaVista.current().finally(() => setRecargandoVista(false));
+  }, [recargarAnalisis, jwt, ruta]);
   // Ventas del Dashboard (admin): no espera a que se dibuje el Dashboard para pedirse.
   const conVentas = yo?.rol === "admin" && vista === "resumen";
   useEffect(() => {
     if (!jwt || !conVentas) return;
-    const ruta = "/api/analisis?seccion=negocio";
-    visitar(claveDe(jwt, ruta), ruta, jwt);
+    const deVentas = "/api/analisis?seccion=negocio";
+    visitar(claveDe(jwt, deVentas), deVentas, jwt);
   }, [jwt, conVentas]);
   useFrescura(jwt, !!yo && (!esAlumno || conectado));
   // En celular el menu es una tira que se desplaza de lado: al cambiar de vista (tambien con
-  // "Atras" o con el punto de vista) la seccion activa tiene que quedar a la vista.
+  // "Atras" o con el punto de vista) la seccion activa tiene que quedar a la vista. Tambien
+  // al aparecer el menu, que llega despues de la primera pintura: espera a saber quien es.
+  const hayMenu = !!yo;
   useEffect(() => {
     document.querySelector('nav.lateral button[aria-current="true"]')?.scrollIntoView({ inline: "center", block: "nearest" });
-  }, [vista]);
+  }, [vista, hayMenu]);
   // Con la primera pantalla lista, se baja el codigo de las otras: cambiar de pestaña no espera.
   const lista = !!yo && !estado.cargando;
   useEffect(() => {
@@ -225,8 +250,8 @@ export default function App() {
           etiqueta={esAlumno ? "Alumno" : yo.rol === "admin" ? "Equipo" : "Lectura"}
           tema={tema}
           alternarTema={alternar}
-          recargar={vista === "instagram" ? recargarYo : estado.recargar}
-          cargando={estado.cargando}
+          recargar={vista === "instagram" ? recargarYo : recargarTodo}
+          cargando={estado.cargando || recargandoVista}
         />
 
         {reconectar ? (
@@ -255,9 +280,9 @@ export default function App() {
           </p>
         ) : null}
         {vista === "instagram" ? <ConectarInstagram yo={yo} jwt={jwt} recargar={recargarYo} /> : vista === "alumnos" ? (
-          <Suspense fallback={<EsqueletoGrilla />}><Alumnos jwt={jwt} /></Suspense>
+          <Suspense fallback={<EsqueletoGrilla />}><Alumnos jwt={jwt} recarga={recargaVista} /></Suspense>
         ) : vista === "mesa" ? (
-          <Suspense fallback={<EsqueletoGrilla />}><Mesa key={s.sesion?.user.id} jwt={jwt} /></Suspense>
+          <Suspense fallback={<EsqueletoGrilla />}><Mesa key={s.sesion?.user.id} jwt={jwt} recarga={recargaVista} /></Suspense>
         ) : (
         <Suspense fallback={<EsqueletoGrilla />}><Vista estado={estado} esqueleto={vista === "piezas" ? <EsqueletoGrilla /> : undefined}>
           {(d) => {
@@ -279,7 +304,7 @@ export default function App() {
               case "anuncios":
                 return <Anuncios d={d} />;
               case "negocio":
-                return <Negocio key={s.sesion?.user.id} d={d} jwt={jwt} recargar={estado.recargar} />;
+                return <Negocio key={s.sesion?.user.id} d={d} jwt={jwt} comprobado={estado.actualizado} recargar={estado.recargar} />;
             }
           }}
         </Vista></Suspense>

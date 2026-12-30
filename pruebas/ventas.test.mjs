@@ -145,12 +145,20 @@ describe("frescura por fuente", () => {
   test("las horas en que el reloj no trabaja no cuentan como atraso", () => {
     // Última carga 23:50 de Chile; se mira a las 9:05 de la mañana siguiente.
     assert.equal(estados({ setter: "2026-12-30T02:50:00Z" }, "2026-12-30T12:05:00Z").setter, "al_dia");
-    // A las 11:30 el reloj ya debió cargar muchas veces.
-    assert.equal(estados({ setter: "2026-12-30T02:50:00Z" }, "2026-12-30T14:30:00Z").setter, "atrasada");
-    assert.equal(estados({ ghl: "2026-12-30T15:00:00Z" }, "2026-12-30T16:50:00Z").ghl, "al_dia");
-    assert.equal(estados({ ghl: "2026-12-30T15:00:00Z" }, "2026-12-30T17:10:00Z").ghl, "atrasada");
+    // Pasó casi un día entero de carga (12:00 a 22:00 UTC) sin nada nuevo.
+    assert.equal(estados({ setter: "2026-12-30T02:50:00Z" }, "2026-12-30T21:40:00Z").setter, "al_dia");
+    assert.equal(estados({ setter: "2026-12-30T02:50:00Z" }, "2026-12-30T22:10:00Z").setter, "atrasada");
     // Pasa la medianoche UTC dentro de la franja.
     assert.equal(v.horasDeReloj(Date.parse("2026-12-29T23:00:00Z"), Date.parse("2026-12-30T13:00:00Z")), 5);
+  });
+
+  test("el hueco normal de hoy (4 a 9 h, sin el reloj encendido) no es atraso; uno mayor sí", () => {
+    // Si bajas ATRASO_VENTAS.horasDeReloj porque el reloj ya se midió, cambia también estos huecos.
+    for (const horas of [4, 9]) {
+      const ahora = new Date(Date.parse("2026-12-30T13:00:00Z") + horas * HORA).toISOString();
+      assert.equal(estados({ ghl: "2026-12-30T13:00:00Z" }, ahora).ghl, "al_dia", `${horas} h`);
+    }
+    assert.equal(estados({ ghl: "2026-12-30T13:00:00Z" }, "2026-12-30T23:10:00Z").ghl, "atrasada");
   });
 
   test("Meta carga una vez al día: 30 h es normal, 40 h no", () => {
@@ -172,12 +180,36 @@ describe("frescura por fuente", () => {
   test("en pantalla: cada fuente con su nombre, y la atrasada dice qué puede faltar", () => {
     const t = texto(render(h(Frescura, {
       cobertura: cob({ setter: new Date(Date.now() - 72 * HORA).toISOString(), ghl: new Date(Date.now() - 5 * 60_000).toISOString(), meta: null, dolar: null }),
-      recargar: () => {},
+      comprobado: new Date(), recargar: () => {},
     })));
     assert.match(t, /Sheet del setter Atrasado, hace 3 días/);
     assert.match(t, /GoHighLevel hace 5 min/);
     assert.match(t, /Anuncios de Meta Sin cargar/);
     assert.match(t, /pueden faltar llamadas y ventas/);
+  });
+
+  test("una respuesta igual a la anterior también comprueba: la atrasada es la fuente, no la pantalla", async (t) => {
+    // Leo abre Ventas con todo al día, el sheet deja de cargarse y la pestaña queda abierta.
+    const abre = Date.parse("2026-12-30T12:30:00Z"), LEO = `h.${Buffer.from('{"sub":"leo"}').toString("base64url")}.f`;
+    t.mock.timers.enable({ apis: ["Date"], now: abre });
+    const cache = await import("../src/lib/cache.ts");
+    const RUTA = "/api/analisis?seccion=negocio", clave = cache.claveDe(LEO, RUTA);
+    const cobertura = cob({ setter: "2026-12-30T12:25:00Z", ghl: "2026-12-30T12:25:00Z", meta: "2026-12-30T10:00:00Z" });
+    globalThis.fetch = async () => new Response(JSON.stringify({ negocio: { cobertura } }));
+    const respuesta = () => new Promise((r) => setTimeout(r, 5));
+    const pantalla = () => { const { datos, actualizado } = cache.leer(clave); return texto(render(h(Frescura, { cobertura: datos.negocio.cobertura, comprobado: actualizado, recargar: () => {} }))); };
+    const cerrar = cache.suscribir(clave, RUTA, () => {});
+    cache.visitar(clave, RUTA, LEO); await respuesta();
+    assert.doesNotMatch(pantalla(), /Atrasado|lleva un rato abierta/);
+
+    t.mock.timers.tick((tiempos.ATRASO_VENTAS.horasDeReloj + 1) * HORA);
+    const antes = cache.leer(clave).datos;
+    assert.match(pantalla(), /Esta pantalla lleva un rato abierta/, "nadie ha comprobado todavía");
+    cache.recargar(clave, RUTA, LEO); await respuesta(); // "Traer lo último"
+    assert.equal(cache.leer(clave).datos, antes, "llegó lo mismo: se conserva el objeto");
+    assert.match(pantalla(), /Sheet del setter Atrasado, hace 11 h/);
+    assert.doesNotMatch(pantalla(), /lleva un rato abierta/);
+    cerrar(); cache.vaciar();
   });
 });
 
@@ -203,6 +235,21 @@ describe("pestaña Ventas", () => {
     assert.match(await pintar(x), /ventas no cuadran|por confirmar/);
     x.negocio_carga = x.negocio_carga.filter((c) => c.fuente !== "setter");
     assert.doesNotMatch(await pintar(x), /no cuadran|por confirmar/);
+  });
+
+  test("con una sola venta por revisar, el aviso va en singular", async () => {
+    const x = tablas();
+    x.negocio_agenda[0].etapa = "Cerrada";
+    const t = await pintar(x);
+    assert.match(t, /1 venta no cuadra entre GHL y el sheet/);
+    assert.match(t, /1 venta por confirmar/);
+  });
+
+  test("sin las tablas de metas o fichas, el aviso no nombra migraciones", async () => {
+    const n = await negocio(tablas());
+    const t = texto(render(h(Negocio, { d: { negocio: { ...n, metas: null } }, jwt: "j", recargar: () => {} })));
+    assert.match(t, /metas mensuales todavía no están habilitadas/);
+    assert.doesNotMatch(t, /migraci|\.sql|Supabase/i);
   });
 
   test("el origen se dice en palabras, no con el nombre del parámetro", () => {

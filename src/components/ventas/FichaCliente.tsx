@@ -3,6 +3,7 @@ import { Icono } from "../icons";
 import { NADA } from "../ui";
 import { ETAPAS, normalizar, type Cliente, type Etapa } from "../../lib/ventas";
 import { FORMAS_PAGO, TIPOS_NOTA, type CambiosFicha, type Clientes } from "../../lib/clientes";
+import { useDialogo } from "../../hooks/useDialogo";
 import type { Negocio as DatosNegocio, TipoNota } from "../../tipos";
 
 const ES = "es-CL";
@@ -98,34 +99,7 @@ export function FichaCliente({
     alCerrar();
   };
 
-  // Foco: entra al panel, Tab no se escapa, Escape cierra, y al salir vuelve
-  // a la tarjeta que lo abrió.
-  useEffect(() => {
-    const previo = document.activeElement as HTMLElement | null;
-    panel.current?.querySelector<HTMLElement>("[data-foco-inicial]")?.focus();
-    return () => previo?.focus?.();
-  }, []);
-  useEffect(() => {
-    const tecla = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        cerrar();
-      }
-      if (ev.key !== "Tab" || !panel.current) return;
-      const focos = [...panel.current.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]")];
-      if (!focos.length) return;
-      const [primero, ultimo] = [focos[0], focos[focos.length - 1]];
-      if (ev.shiftKey && document.activeElement === primero) { ev.preventDefault(); ultimo.focus(); }
-      else if (!ev.shiftKey && document.activeElement === ultimo) { ev.preventDefault(); primero.focus(); }
-    };
-    window.addEventListener("keydown", tecla);
-    return () => window.removeEventListener("keydown", tecla);
-  });
-  useEffect(() => {
-    const anterior = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = anterior; };
-  }, []);
+  useDialogo(panel, cerrar);
 
   const cambios = aCambios(b);
   const errores: Partial<Record<keyof Borrador, string>> = {};
@@ -194,7 +168,7 @@ export function FichaCliente({
           <form className="ficha-seccion" onSubmit={(ev) => void guardar(ev)}>
             <h3>Detalle de la venta</h3>
             {!clientes.disponible ? (
-              <p className="ficha-aviso">Para guardar la ficha falta aplicar la migración 0019 en Supabase. El historial ya se ve abajo.</p>
+              <p className="ficha-aviso">Guardar la ficha todavía no está habilitado en este panel: avísale a quien lo mantiene. El historial sí se ve abajo.</p>
             ) : null}
             <div className="ficha-campos">
               <label className="ficha-campo"><span>Plan</span><input {...campo("plan")} maxLength={80} placeholder="Recomendado" /></label>

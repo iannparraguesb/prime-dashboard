@@ -20,6 +20,25 @@ export function rutasQueCambiaron(antes: Marcas | null, ahora: Marcas): ((ruta: 
   return (ruta) => (contenido && deContenido(ruta)) || (negocio && deNegocio(ruta));
 }
 
+/** Las rutas de los canales que se leyeron y siguen igual: lo que hay en pantalla se acaba
+ *  de comprobar. `sin`: canales que el servidor no pudo leer; de esos no se sabe nada. */
+export function rutasSinCambios(antes: Marcas | null, ahora: Marcas, sin: string[] = []): (ruta: string) => boolean {
+  const igual = (canal: keyof Marcas) => !!antes && antes[canal] === ahora[canal] && !sin.includes(canal);
+  const contenido = igual("contenido"), negocio = igual("negocio");
+  return (ruta) => {
+    const c = deContenido(ruta), n = deNegocio(ruta);
+    return (c || n) && (!c || contenido) && (!n || negocio);
+  };
+}
+
+/** Hay texto a medio escribir en ese campo: un refresco no le mueve la pantalla a la
+ *  persona. Un buscador con texto no cuenta: ya se aplico, y la vista lo conserva. */
+export function aMedioEscribir(campo: { tagName: string; type?: string; value?: string } | null): boolean {
+  if (!campo) return false;
+  if (campo.tagName === "TEXTAREA") return true;
+  return campo.tagName === "INPUT" && !["checkbox", "radio", "search"].includes(campo.type ?? "") && !!campo.value;
+}
+
 /** El token ya vencio (portatil que desperto): se espera al renovado en vez de
  *  mandar un pedido que responderia 401. */
 export function vencido(jwt: string, ahora = Date.now()): boolean {

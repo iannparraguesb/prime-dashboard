@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NADA, fechaCorta } from "../ui";
 import { Icono } from "../icons";
 import type { Negocio as DatosNegocio, Numerico } from "../../tipos";
@@ -28,7 +28,7 @@ interface Aviso { texto: string; deshacer?: () => void }
  *  que es como se mueve sin mouse. Mover una tarjeta solo cambia este navegador, y
  *  se dice en el momento en que pasa. */
 export function Pipeline({
-  n, mes, ventas, etapas, bases, clientes: datos, editable, alMover, alRegistrar, alEditar, alBorrar,
+  n, mes, ventas, etapas, bases, clientes: datos, editable, anuncio, alMover, alRegistrar, alEditar, alBorrar,
 }: {
   n: DatosNegocio;
   /** Mes elegido arriba: solo entran las personas con actividad en ese rango. */
@@ -40,6 +40,8 @@ export function Pipeline({
   /** Fichas y notas guardadas en Supabase. */
   clientes: Clientes;
   editable: boolean;
+  /** Algo que pasó fuera del tablero (se guardó una venta) y se dice en la misma región. */
+  anuncio: { texto: string } | null;
   alMover: (id: string, etapa: Etapa, fuente: Etapa) => void;
   alRegistrar: () => void;
   alEditar: (v: VentaManual) => void;
@@ -63,6 +65,7 @@ export function Pipeline({
     setAviso(null);
     window.requestAnimationFrame(() => setAviso(a));
   };
+  useEffect(() => { if (anuncio) avisar(anuncio); }, [anuncio]);
   const mover = (id: string, etapa: Etapa, conFoco = false) => {
     const c = clientes.find((x) => x.id === id);
     if (!c || c.etapa === etapa) return;

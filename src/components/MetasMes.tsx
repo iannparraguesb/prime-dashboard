@@ -20,7 +20,7 @@ export function MetasMes({ n, mes }: { n: Negocio; mes: PeriodoNegocio }) {
         <a href="#negocio" className="dash-enlace">Configurar →</a>
       </div>
       {n.metas === null ? (
-        <p className="dash-vacio">Falta aplicar la migración de metas.</p>
+        <p className="dash-vacio">Las metas todavía no están habilitadas en este panel. Avísale a quien lo mantiene.</p>
       ) : !metas.length ? (
         <p className="dash-vacio">No hay metas configuradas. <a href="#negocio" className="dash-enlace">+ Configurar metas</a></p>
       ) : (

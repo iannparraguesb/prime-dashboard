@@ -42,27 +42,28 @@ export function VentasAMano({ ventas, alEditar, alBorrar, anunciar }: {
       </div>
       <p className="ventas-mano-nota">Están solo en este navegador: el resto del equipo no las ve y no suman a la facturación de arriba.</p>
       <div className="tabla-caja">
-        <table className="tabla-mano">
-          <thead>
-            <tr>
-              <th>Fecha</th>
-              <th>Cliente</th>
-              <th>Plan</th>
-              <th>De dónde vino</th>
-              <th className="n">Monto</th>
-              <th aria-label="Acciones" />
+        {/* Los roles van a mano: en el celular la tabla pasa a fichas (display: block y flex) y sin ellos deja de ser tabla para el lector. */}
+        <table className="tabla-mano" role="table" aria-label="Ventas cargadas a mano">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th role="columnheader">Fecha</th>
+              <th role="columnheader">Cliente</th>
+              <th role="columnheader">Plan</th>
+              <th role="columnheader">De dónde vino</th>
+              <th role="columnheader" className="n">Monto</th>
+              <th role="columnheader" aria-label="Acciones" />
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {ventas.map((v) => {
               const abierta = porQuitar === v.id;
               return (
                 <Fragment key={v.id}>
-                  <tr data-abierta={abierta || undefined}>
-                    <td>{fechaCorta(v.fecha)}</td>
-                    <td className="tabla-mano-cliente">{v.cliente}</td>
-                    <td>{v.plan || NADA}</td>
-                    <td>
+                  <tr role="row" data-abierta={abierta || undefined}>
+                    <td role="cell">{fechaCorta(v.fecha)}</td>
+                    <td role="cell" className="tabla-mano-cliente">{v.cliente}</td>
+                    <td role="cell">{v.plan || NADA}</td>
+                    <td role="cell">
                       {v.utm_source ? (
                         <span>
                           {v.utm_source}
@@ -73,15 +74,15 @@ export function VentasAMano({ ventas, alEditar, alBorrar, anunciar }: {
                         <span className="pipe-tenue">sin origen</span>
                       )}
                     </td>
-                    <td className="n">{v.monto_usd === null ? <span className="pipe-tenue">sin monto</span> : usd(v.monto_usd)}</td>
-                    <td className="pipe-acciones-celda">
+                    <td role="cell" className="n">{v.monto_usd === null ? <span className="pipe-tenue">sin monto</span> : usd(v.monto_usd)}</td>
+                    <td role="cell" className="pipe-acciones-celda">
                       <button className="btn btn-mini" onClick={() => alEditar(v)} aria-label={`Editar la venta de ${v.cliente}`}>Editar</button>
                       <button id={`quitar-${v.id}`} className="btn btn-mini" aria-expanded={abierta} onClick={() => setPorQuitar(v.id)} aria-label={`Quitar la venta de ${v.cliente}`}>Quitar</button>
                     </td>
                   </tr>
                   {abierta ? (
-                    <tr className="tabla-mano-confirmar">
-                      <td colSpan={6}>
+                    <tr role="row" className="tabla-mano-confirmar">
+                      <td role="cell" colSpan={6}>
                         <div
                           role="group"
                           aria-labelledby={`pregunta-${v.id}`}

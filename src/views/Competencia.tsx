@@ -4,6 +4,7 @@ import { Icono } from "../components/icons";
 import { ordenarCuentas, resumirCuenta, vecesTexto } from "../lib/competencia";
 import type { Analisis, PiezaCompetencia } from "../tipos";
 import { guardarSugerencia, tema, type FormatoIdea } from "../lib/ideas";
+import { TIEMPOS } from "../lib/tiempos";
 import "./competencia.css";
 
 type Periodo = 30 | 90 | 365;
@@ -269,10 +270,10 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
                     <div className="espia-barra"><i /></div>
                     <span>
                       {inmediatos[v.username] === false
-                        ? "En cola. Se analiza en la sincronización diaria (06:40)."
+                        ? TIEMPOS.espiaEnCola
                         : v.estado === "analizando"
                           ? "Analizando sus publicaciones…"
-                          : "En cola para analizar. Suele tardar 1 a 3 minutos."}
+                          : TIEMPOS.espiaPedida}
                     </span>
                   </div>
                 ) : v.estado === "error" ? (

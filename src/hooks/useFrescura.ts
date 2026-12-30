@@ -1,13 +1,9 @@
 import { useEffect, useRef } from "react";
-import { reintentarFallidas, revalidar, usuarioDe } from "../lib/cache";
-import { MINIMO_ENTRE_CONSULTAS_MS, rutasQueCambiaron, SONDEO_MS, vencido, type Marcas } from "../lib/frescura";
+import { confirmar, reintentarFallidas, revalidar, usuarioDe } from "../lib/cache";
+import { aMedioEscribir, MINIMO_ENTRE_CONSULTAS_MS, rutasQueCambiaron, rutasSinCambios, SONDEO_MS, vencido, type Marcas } from "../lib/frescura";
 
 /** Hay algo a medio escribir: un refresco no le mueve la pantalla a la persona. */
-const escribiendo = () => {
-  const a = document.activeElement;
-  return !!document.querySelector('[role="dialog"]') ||
-    (a instanceof HTMLTextAreaElement) || (a instanceof HTMLInputElement && a.type !== "checkbox" && a.type !== "radio" && a.value !== "");
-};
+const escribiendo = () => !!document.querySelector('[role="dialog"]') || aMedioEscribir(document.activeElement as HTMLInputElement | null);
 
 /** Mantiene al dia lo que esta en pantalla sin recargar: con la pestaña visible, y al
  *  volver a ella, pregunta por la marca de frescura (barata) y solo si cambio vuelve a
@@ -31,12 +27,14 @@ export function useFrescura(jwt: string | null, activa: boolean): void {
         if (!r.ok) return;
         // Un canal que el servidor no pudo leer (`sin`) conserva su marca anterior: ni
         // se da por cambiado ni frena al otro canal.
-        const fallo = (canal: string) => Array.isArray(d.sin) && d.sin.includes(canal);
+        const sin = Array.isArray(d.sin) ? d.sin : [];
+        const fallo = (canal: string) => sin.includes(canal);
         const contenido = fallo("contenido") ? m.valor?.contenido : d.contenido;
         if (typeof contenido !== "string") return;
         const ahora: Marcas = { contenido, negocio: fallo("negocio") ? m.valor?.negocio ?? null : d.negocio ?? null };
         // La primera sale junto con los datos: es el punto de partida, no un cambio.
         const cumple = primera ? null : rutasQueCambiaron(m.valor, ahora);
+        confirmar(jwt, rutasSinCambios(m.valor, ahora, sin));
         // Sin guardar la marca nueva, la proxima consulta vuelve a ver el cambio.
         if (cumple && escribiendo()) return;
         m.valor = ahora;
