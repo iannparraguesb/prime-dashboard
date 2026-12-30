@@ -27,9 +27,14 @@ export function useFrescura(jwt: string | null, activa: boolean): void {
       const primera = m.intentos++ === 0;
       try {
         const r = await fetch("/api/frescura", { headers: { authorization: `Bearer ${jwt}` }, signal: ctrl.signal });
-        const d = (await r.json()) as Partial<Marcas>;
-        if (!r.ok || typeof d.contenido !== "string") return;
-        const ahora: Marcas = { contenido: d.contenido, negocio: d.negocio ?? null };
+        const d = (await r.json()) as Partial<Marcas> & { sin?: string[] };
+        if (!r.ok) return;
+        // Un canal que el servidor no pudo leer (`sin`) conserva su marca anterior: ni
+        // se da por cambiado ni frena al otro canal.
+        const fallo = (canal: string) => Array.isArray(d.sin) && d.sin.includes(canal);
+        const contenido = fallo("contenido") ? m.valor?.contenido : d.contenido;
+        if (typeof contenido !== "string") return;
+        const ahora: Marcas = { contenido, negocio: fallo("negocio") ? m.valor?.negocio ?? null : d.negocio ?? null };
         // La primera sale junto con los datos: es el punto de partida, no un cambio.
         const cumple = primera ? null : rutasQueCambiaron(m.valor, ahora);
         // Sin guardar la marca nueva, la proxima consulta vuelve a ver el cambio.

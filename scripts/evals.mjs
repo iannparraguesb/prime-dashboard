@@ -162,6 +162,7 @@ const CHEQUEOS = [
     titulo: "Migraciones con numero unico y nombre NNNN_snake_case.sql",
     correr() {
       const fallas = [];
+      this.avisos = [];
       const vistos = new Map();
       migraciones.forEach((f) => {
         const m = /^(\d{4})_[a-z0-9_]+\.sql$/.exec(f);
@@ -175,7 +176,13 @@ const CHEQUEOS = [
       // mergee lo del otro. CI no ve las otras ramas, asi que no puede distinguir ese hueco
       // de uno olvidado (2026-12-18: este chequeo bloqueaba el numero que el coordinador
       // acababa de dar). El choque que si rompe produccion, dos migraciones con el mismo
-      // numero, sigue fallando arriba.
+      // numero, sigue fallando arriba. El hueco igual se MUESTRA como aviso: si ningun
+      // worktree ni PR tiene ese numero, es un numero saltado y conviene saberlo.
+      const numeros = [...vistos.keys()].map(Number).sort((a, b) => a - b);
+      for (let n = numeros[0] + 1; n < numeros.at(-1); n++) {
+        // 0005 falta desde el origen del repo: no es trabajo en curso de nadie.
+        if (!vistos.has(String(n).padStart(4, "0")) && n !== 5) this.avisos.push({ archivo: "supabase/migrations/", detalle: `hueco en la numeracion: falta la ${String(n).padStart(4, "0")} (¿esta en otra rama, o se salto?)` });
+      }
       return fallas;
     },
   },

@@ -9,7 +9,8 @@
  *     ruta (tipo, rol, cuenta), y como mucho ese tiempo.
  *   - Solo la usan las lecturas de la lista blanca del servidor. Escribir,
  *     conectar Instagram, administrar alumnos y /api/yo preguntan siempre.
- *   - La clave es un hash del JWT. El JWT nunca queda en el mapa ni en un log.
+ *   - La clave es un hash del JWT. El JWT nunca queda en el mapa ni en un log:
+ *     el usuario se guarda sin su `jwt` y se le vuelve a poner el del request.
  *   - Un token sin `exp` legible, o vencido, no se recuerda.
  *
  *  La memoria es de cada instancia de la funcion: no hay invalidacion entre
@@ -38,7 +39,7 @@ export function identidadRecordada(jwt, ahora = Date.now()) {
   const clave = claveDe(jwt);
   const e = recordadas.get(clave);
   if (!e) return null;
-  if (e.vence > ahora) return { usuario: e.usuario, promesa: e.promesa };
+  if (e.vence > ahora) return { usuario: e.usuario ? { ...e.usuario, jwt } : null, promesa: e.promesa };
   recordadas.delete(clave);
   return null;
 }
@@ -51,13 +52,22 @@ export function recordarIdentidad(jwt, promesa, recordable = () => true, ahora =
   if (!Number.isFinite(exp) || exp <= ahora) return promesa;
   const clave = claveDe(jwt);
   const entrada = { promesa, usuario: null, vence: Math.min(ahora + VIGENCIA_IDENTIDAD_MS, exp) };
+  // Las vencidas se van al insertar: sin esto quedaban hasta que alguien las releyera.
+  for (const [k, e] of recordadas) if (e.vence <= ahora) recordadas.delete(k);
   recordadas.delete(clave); // reinsertar la deja como la mas nueva
   recordadas.set(clave, entrada);
   while (recordadas.size > MAXIMO) recordadas.delete(recordadas.keys().next().value);
   const olvidar = () => { if (recordadas.get(clave) === entrada) recordadas.delete(clave); };
-  promesa.then((u) => { if (recordable(u)) entrada.usuario = u; else olvidar(); }, olvidar);
+  promesa.then((u) => {
+    if (!recordable(u)) return olvidar();
+    const { jwt: _jwt, ...sinJwt } = u; // el token no se guarda: lo trae cada request
+    entrada.usuario = sinJwt;
+  }, olvidar);
   return promesa;
 }
 
+/** Despues de escribir, lo recordado puede describir el estado anterior (p. ej. una
+ *  cuenta de Instagram recien desconectada): la siguiente lectura vuelve a preguntar. */
+export function olvidarIdentidad(jwt) { if (jwt) recordadas.delete(claveDe(jwt)); }
 export function olvidarIdentidades() { recordadas.clear(); }
 export const cuantasIdentidades = () => recordadas.size;

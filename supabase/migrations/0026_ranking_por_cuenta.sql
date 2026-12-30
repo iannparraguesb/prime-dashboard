@@ -25,7 +25,14 @@
 -- forma esperada, la migracion se detiene sin cambiar nada. Antes de confirmar compara
 -- todas las filas de antes y despues, y si una sola difiere, deshace todo.
 
+-- Como aplicarla: SOLA, en el editor SQL de Supabase (si la herramienta ya abrio una
+-- transaccion y consulto algo, el `begin isolation level` de abajo falla sin cambiar nada).
+
 begin isolation level repeatable read;
+-- Reemplazar la vista pide un bloqueo exclusivo. Si hay lecturas lentas en curso, se
+-- espera como mucho 10 s y se desiste (sin cambiar nada) en vez de dejar en fila a todas
+-- las lecturas nuevas del panel. Si pasa, vuelve a correrla.
+set local lock_timeout = '10s';
 
 do $$
 declare
@@ -44,7 +51,7 @@ begin
   end if;
   if (select count(*) from regexp_matches(cuerpo, vieja, 'g')) <> 1
      or (select count(*) from regexp_matches(cuerpo, 'v_pieza_ultima', 'g')) <> 1 then
-    raise exception '0026: v_pieza_tasa no tiene la forma esperada. No se cambio nada; revisa pg_get_viewdef(''public.v_pieza_tasa'').';
+    raise exception '0026: v_pieza_tasa no tiene la forma esperada. No se cambio nada. El panel sigue funcionando (mas lento). Mira select pg_get_viewdef(''public.v_pieza_tasa''::regclass, true), ajusta la expresion `vieja` de esta migracion al join que aparezca ahi y vuelve a correrla.';
   end if;
 
   create temp table _0026_antes on commit drop as select * from public.v_pieza_tasa;

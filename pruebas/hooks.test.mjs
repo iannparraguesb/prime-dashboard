@@ -24,8 +24,6 @@ function github(estado = 204) {
   return llamadas;
 }
 const res = () => ({ headersSent: false, writeHead(c, h) { this.codigo = c; this.cabeceras = h; }, end(t) { this.cuerpo = JSON.parse(t); } });
-let n = 0;
-const ip = () => `10.0.0.${++n}`;  // cada caso con su propia cuota
 /** Si algo intenta leer el cuerpo, la prueba falla: ahí vienen nombres y teléfonos. */
 function pedido(secreto, extra = {}) {
   const prohibido = () => { throw new Error("se leyó el cuerpo del aviso"); };
@@ -34,9 +32,9 @@ function pedido(secreto, extra = {}) {
     get body() { return prohibido(); }, on: prohibido, [Symbol.asyncIterator]: prohibido, ...extra,
   };
 }
-async function avisar(secreto, env = ENV, desde = ip()) {
+async function avisar(secreto, env = ENV) {
   const r = res();
-  await avisoVentas(pedido(secreto), r, env, desde);
+  await avisoVentas(pedido(secreto), r, env);
   return r;
 }
 
@@ -81,17 +79,17 @@ test("si no pudo disparar lo dice y no responde 2xx (NCE-008)", async () => {
   assert.ok(!registro.join().includes(SECRETO) && !registro.join().includes("gh-token"));
 });
 
-test("límite por IP: el aviso 31 del minuto recibe 429 y otra IP sigue pasando", async () => {
+test("tope global: el aviso válido 31 del minuto recibe 429, y los secretos malos no gastan ese cupo", async () => {
   const llamadas = github();
   const ahora = Date.now;
   Date.now = () => 1_800_000_000_000;  // el contador es por minuto de reloj: que no cambie a mitad de la prueba
   try {
-    const desde = ip();
-    for (let i = 0; i < 30; i++) assert.equal((await avisar(SECRETO, ENV, desde)).codigo, 202);
-    const r = await avisar(SECRETO, ENV, desde);
+    // Antes el cupo se gastaba antes de validar: 30 pedidos con el secreto malo dejaban afuera al aviso legítimo.
+    for (let i = 0; i < 40; i++) assert.equal((await avisar("secreto-equivocado")).codigo, 401);
+    for (let i = 0; i < 30; i++) assert.equal((await avisar(SECRETO)).codigo, 202);
+    const r = await avisar(SECRETO);
     assert.deepEqual([r.codigo, r.cabeceras["retry-after"]], [429, "60"]);
-    assert.equal((await avisar(SECRETO)).codigo, 202);
-    assert.equal(llamadas.length, 31);
+    assert.equal(llamadas.length, 30);
   } finally { Date.now = ahora; }
 });
 

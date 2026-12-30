@@ -34,6 +34,20 @@
 
 begin;
 
+-- Sin sus requisitos, esta migracion se aplicaba sin error y quitar el acceso fallaba
+-- recien al usarlo (sin 0018), o 0021 ya no se podia aplicar despues. Mejor decirlo aca.
+do $$
+begin
+  if not exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'cuenta_vigilada' and column_name = 'workspace_id') then
+    raise exception '0025: falta aplicar antes 0018_espia_alumnos.sql. No se cambio nada.';
+  end if;
+  if not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                  where n.nspname = 'public' and p.proname = 'crear_invitaciones_alumnos') then
+    raise exception '0025: falta aplicar antes 0021_invitaciones_en_lote.sql. No se cambio nada.';
+  end if;
+end $$;
+
 alter table public.invitacion_alumno add column if not exists acceso_quitado_en timestamptz;
 
 create or replace function public.quitar_acceso_alumno(p_id uuid)
@@ -61,6 +75,11 @@ begin
   select i.usado_por into alumno from public.invitacion_alumno i where i.id = p_id for update;
   if alumno is null then raise exception 'sin_cuenta'; end if; -- codigo sin usar (eso se revoca) o inexistente
   if exists (select 1 from public.usuario u where u.id = alumno) then raise exception 'cuenta_del_equipo'; end if;
+  -- Candado por alumno, el mismo que toma asegurar_workspace_alumno: una baja y un
+  -- "Conectar Instagram" simultaneos van uno despues del otro. El bloqueo de fila de
+  -- arriba no alcanza cuando la fila de la invitacion todavia no existia (cuenta creada
+  -- a mano): no hay fila que bloquear, y quedaba un workspace activo despues de la baja.
+  perform pg_advisory_xact_lock(hashtextextended('alumno:' || alumno::text, 0));
 
   update public.invitacion_alumno set acceso_quitado_en = coalesce(acceso_quitado_en, now()) where id = p_id;
 
@@ -94,6 +113,9 @@ begin
   end if;
   select i.usado_por into alumno from public.invitacion_alumno i where i.id = p_id for update;
   if alumno is null then raise exception 'sin_cuenta'; end if;
+  -- Igual que al quitar: quien entro con codigo y despues paso al equipo no se administra desde aqui.
+  -- Sin esto, "Terminar de devolver" desbloqueaba en Auth a un miembro del equipo.
+  if exists (select 1 from public.usuario u where u.id = alumno) then raise exception 'cuenta_del_equipo'; end if;
   -- Borrada desde Supabase Auth: no hay a quien devolverle nada, y reintentar no sirve.
   if not exists (select 1 from auth.users u where u.id = alumno) then raise exception 'cuenta_borrada'; end if;
   update public.invitacion_alumno set acceso_quitado_en = null where id = p_id;
@@ -118,8 +140,11 @@ declare
 begin
   if uid is null then raise exception 'sin_sesion'; end if;
   if exists (select 1 from public.usuario where id = uid) then raise exception 'cuenta_del_equipo'; end if;
-  -- for share: si justo le estan quitando el acceso, espera a que termine. Sin esto
-  -- podia leer "tiene acceso" y crear un workspace activo despues de la baja.
+  -- Candado por alumno (el mismo de quitar_acceso_alumno) y ademas for share: si justo
+  -- le estan quitando el acceso, espera a que termine. Sin esto podia leer "tiene
+  -- acceso" y crear un workspace activo despues de la baja. El for share solo no
+  -- protege a una cuenta creada a mano, que todavia no tiene fila que bloquear.
+  perform pg_advisory_xact_lock(hashtextextended('alumno:' || uid::text, 0));
   select i.acceso_quitado_en into quitado from public.invitacion_alumno i where i.usado_por = uid for share;
   if quitado is not null then raise exception 'workspace_suspendido'; end if;
   select m.workspace_id into ws

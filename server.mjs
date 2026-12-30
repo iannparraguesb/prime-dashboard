@@ -30,7 +30,7 @@ import { rutaInstagram, dispararWorkflow } from "./backend/instagram.mjs";
 import { avisoVentas } from "./backend/hooks.mjs";
 import { atribuirVentas, claveInstagram } from "./backend/atribucion.mjs";
 import { registrarAlumno, rutaInvitaciones } from "./backend/registro.mjs";
-import { identidadRecordada, recordarIdentidad, leerJwt } from "./backend/identidad.mjs";
+import { identidadRecordada, recordarIdentidad, olvidarIdentidad, leerJwt } from "./backend/identidad.mjs";
 import { conTiempos, fase, anotar, sinMedir } from "./backend/tiempos.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -1054,6 +1054,9 @@ const unicoQueCalza = (k, claves) => {
 // (comprobante del 31-10-2026). Se descuenta a todas las ventas.
 const COMISION_MERCADO_PAGO = 0.038;
 
+/** Tiene que calzar con ATRAS de ingesta/tools/vigia_llamadas.py (lo compara pruebas/vigia-db.test.mjs). */
+export const DIAS_QUE_REVISA_EL_VIGIA = 45;
+
 /** Lo que el panel muestra del vigia: que llamadas ya pasaron y nadie anoto. */
 export function resumirCitas(filas) {
   if (!filas?.length) return null;
@@ -1088,7 +1091,10 @@ async function construirNegocio(jwt, deCuenta) {
   const [fichas, notas, citas] = await Promise.all([
     traer("cliente_ficha", "select=clave,nombre,plan,fecha_cierre,forma_pago,cuotas,pagado_usd,proximo_paso,proximo_fecha,actualizado_en", jwt).catch(sinTabla),
     traer("cliente_nota", "select=id,clave,tipo,texto,autor,creado_en", jwt).catch(sinTabla),
-    traer("negocio_cita", "select=id,inicio,nombre,calendario,estado,motivo,revisada_en", jwt).catch(sinTabla),
+    // Misma ventana que revisa el vigia (ATRAS = 45 dias en vigia_llamadas.py): una cita mas
+    // vieja ya no se actualiza ni se borra, y sin este filtro quedaba para siempre en
+    // "Llamadas sin resultado" aunque despues alguien anotara que paso.
+    traer("negocio_cita", `select=id,inicio,nombre,calendario,estado,motivo,revisada_en&inicio=gte.${new Date(Date.now() - DIAS_QUE_REVISA_EL_VIGIA * DIA_MS).toISOString().slice(0, 10)}`, jwt).catch(sinTabla),
   ]);
   // Solo las piezas cuyo link anoto el setter en una venta: el catalogo entero
   // son miles de filas. El like es un prefiltro; el cruce exacto lo hace
@@ -1536,7 +1542,7 @@ async function atender(req, res) {
   // Sin sesion no hay identidad que averiguar en paralelo: la cuota de IP va primero.
   // Una ruta nueva sin sesion se agrega a RUTAS_SIN_SESION o queda sin esta cuota.
   if (RUTAS_SIN_SESION.has(url.pathname) && !await rateLimit(cuotaIp.key, cuotaIp.limit, ENV)) return sinCuotaIp();
-  if (url.pathname === "/api/hooks/ventas") return await avisoVentas(req, res, ENV, ip);
+  if (url.pathname === "/api/hooks/ventas") return await avisoVentas(req, res, ENV);
   // Unica ruta publica sin sesion: quien se registra todavia no tiene cuenta. Cuota
   // propia y baja para que adivinar codigos no sea practico.
   if (url.pathname === "/api/registro") {
@@ -1548,7 +1554,8 @@ async function atender(req, res) {
   const cuotaUsuario = (id) => ({ key: `user:${id}:${req.method === "GET" ? "read" : "write"}`, limit: req.method === "GET" ? 60 : 15 });
   let user = null, okIp, okUsuario;
   const token = jwtDe(req);
-  const recordado = token && req.method === "GET" && RUTAS_CON_MEMORIA.has(url.pathname) ? identidadRecordada(token) : null;
+  const conMemoria = Boolean(token) && req.method === "GET" && RUTAS_CON_MEMORIA.has(url.pathname);
+  const recordado = conMemoria ? identidadRecordada(token) : null;
   if (recordado?.usuario) {
     // Ya se sabe quien es: las dos cuotas en un solo viaje.
     user = recordado.usuario;
@@ -1556,13 +1563,16 @@ async function atender(req, res) {
     [okIp, okUsuario] = await fase("limite", rateLimits([cuotaIp, cuotaUsuario(user.id)], ENV));
     if (!okIp) return sinCuotaIp();
   } else {
-    // La cuota de IP y la identidad no dependen una de otra. Primero se responde por
-    // la cuota: un 429 gana a un 401, y los intentos sin sesion tambien cuentan.
-    const quien = fase("identidad", recordado?.promesa ?? sinMedir(() => identidad(token)));
-    quien.catch(() => {});
+    // La cuota de IP se espera ANTES de preguntar quien es (NCE-010): averiguarlo son
+    // llamadas a Supabase, y lanzarlas en paralelo dejaba que una IP sin sesion forzara
+    // llamadas sin limite con tokens inventados. Cuesta un viaje mas solo en el primer
+    // request de cada sesion; con la identidad recordada las dos cuotas van juntas.
     okIp = await fase("limite", rateLimit(cuotaIp.key, cuotaIp.limit, ENV));
     if (!okIp) return sinCuotaIp();
-    user = await quien;
+    // Se vuelve a mirar la memoria: mientras se esperaba la cuota, otro request del
+    // arranque pudo empezar a averiguarlo, y los tres comparten una sola averiguacion.
+    const enCurso = conMemoria ? identidadRecordada(token) : null;
+    user = enCurso?.usuario ?? await fase("identidad", enCurso?.promesa ?? sinMedir(() => identidad(token)));
     const cuota = cuotaUsuario(user.id);
     okUsuario = await fase("limite", rateLimit(cuota.key, cuota.limit, ENV));
   }
@@ -1690,6 +1700,10 @@ function comprobarEscritura(r) {
 export default async function handler(req, res) {
   try { await conTiempos(res, () => atender(req, res)); }
   catch (e) { if (!res.headersSent) reportError(res, e); else res.end(); }
+  // Una escritura no lee la identidad recordada, pero la dejaba cargada con el estado
+  // de ANTES de escribir: despues de desconectar Instagram, la lectura siguiente seguia
+  // usando la cuenta desconectada. Tras toda escritura se vuelve a preguntar.
+  finally { if (req.method !== "GET") olvidarIdentidad(jwtDe(req)); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
@@ -1933,16 +1947,25 @@ async function listarSugerencias(params, jwt, cuentaId) {
    -------------------------------------------------------------------------- */
 async function frescura({ jwt, cuentaId, rol, conexion }) {
   const sinTabla = (e) => (/PGRST205|42P01/.test(String(e?.message)) ? [] : Promise.reject(e));
-  const [medicion, cargas, citas] = await Promise.all([
-    traer("cuenta_metrica", `select=fecha_snapshot,fuente,seguidores,publicaciones&cuenta_id=eq.${encodeURIComponent(cuentaId)}&order=fecha_snapshot.desc,fuente.asc&limit=1`, jwt),
-    rol === "admin" ? traer("negocio_carga", "select=fuente,cargado_en", jwt) : [],
-    // Vigia del calendario (0023): opcional, sin la migracion no aporta marca.
-    rol === "admin" ? traer("negocio_cita", "select=revisada_en&order=revisada_en.desc,id.asc&limit=1", jwt).catch(sinTabla) : [],
+  // Cada canal por separado: si falla la lectura de ventas, el contenido sigue
+  // refrescando (antes un error en negocio_carga dejaba todo el panel sin avisos de
+  // cambio). El canal que fallo viaja en `sin`, y el panel conserva su marca anterior.
+  const sin = [];
+  const canal = (nombre, promesa) => promesa.catch((e) => { if (e instanceof HttpError && e.status < 500) throw e; sin.push(nombre); return null; });
+  const [medicion, ventas] = await Promise.all([
+    canal("contenido", traer("cuenta_metrica", `select=fecha_snapshot,fuente,seguidores,publicaciones&cuenta_id=eq.${encodeURIComponent(cuentaId)}&order=fecha_snapshot.desc,fuente.asc&limit=1`, jwt)),
+    rol === "admin" ? canal("negocio", Promise.all([
+      traer("negocio_carga", "select=fuente,cargado_en", jwt),
+      // Vigia del calendario (0023): opcional, sin la migracion no aporta marca.
+      traer("negocio_cita", "select=revisada_en&order=revisada_en.desc,id.asc&limit=1", jwt).catch(sinTabla),
+    ])) : null,
   ]);
-  const m = medicion[0];
+  if (sin.length === (rol === "admin" ? 2 : 1)) throw new HttpError(502, "No pudimos comprobar si hay datos nuevos.");
+  const m = medicion?.[0];
   return {
-    contenido: [m?.fecha_snapshot, m?.seguidores, m?.publicaciones, conexion?.ultima_sincronizacion].map((x) => x ?? "").join("|"),
-    negocio: rol === "admin" ? [...cargas.map((c) => `${c.fuente}=${c.cargado_en}`), citas[0]?.revisada_en ?? ""].join("|") : null,
+    contenido: medicion ? [m?.fecha_snapshot, m?.seguidores, m?.publicaciones, conexion?.ultima_sincronizacion].map((x) => x ?? "").join("|") : null,
+    negocio: ventas ? [...ventas[0].map((c) => `${c.fuente}=${c.cargado_en}`), ventas[1][0]?.revisada_en ?? ""].join("|") : null,
+    ...(sin.length ? { sin } : {}),
   };
 }
 
@@ -1955,7 +1978,7 @@ async function cabecera(jwt, cuentaId) {
   const desde = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
   const [cuentas, metricas, piezas] = await Promise.all([
     traer("cuenta", `select=username,nombre&id=eq.${id}`, jwt),
-    traer("cuenta_metrica", `select=fecha_snapshot,seguidores&cuenta_id=eq.${id}&order=fecha_snapshot.desc&limit=60`, jwt),
+    traer("cuenta_metrica", `select=fecha_snapshot,seguidores&cuenta_id=eq.${id}&order=fecha_snapshot.desc,fuente.asc&limit=60`, jwt),
     // Corre en todas las pantallas y no usa ninguna formula: lee la ultima metrica
     // de las piezas del mes, sin pasar por la vista que calcula medianas.
     traer("pieza", `select=post_id,pieza_metrica!inner(alcance,guardados)&cuenta_id=eq.${id}&fecha_publicacion=gte.${desde}&${ULTIMA_METRICA}&order=post_id.asc`, jwt),

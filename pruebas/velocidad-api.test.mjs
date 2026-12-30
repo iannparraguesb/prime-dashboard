@@ -155,6 +155,16 @@ describe("cuotas", () => {
       assert.equal(datos(ll).length, 0);
     }
   });
+  test("con la cuota de IP agotada y un token desconocido no sale NINGUNA llamada a Supabase (NCE-010)", async () => {
+    // La prueba de arriba excluye las llamadas de identidad, y por ahi se escapo: una IP
+    // sin sesion forzaba 1 llamada a Auth y 2 a PostgREST por pedido, sin tope.
+    for (const jwt of [token(ID(9)), token(ID(3)), "basura"]) {
+      olvidarIdentidades();
+      const ll = simular({ cuota: () => 121 });
+      assert.equal((await pedir("/api/analisis?seccion=resumen", jwt)).estado, 429);
+      assert.deepEqual(ll.filter((l) => /\/(auth|rest)\/v1\//.test(l.url)).map((l) => l.url), []);
+    }
+  });
   test("con la cuota del usuario agotada responde 429 sin leer datos, también con la identidad recordada", async () => {
     const jwt = token(ID(9));
     simular(); await pedir("/api/cabecera", jwt);
@@ -282,5 +292,43 @@ describe("frescura", () => {
     const ll = simular({ personas: { [ID(9)]: { rol: "lectura" } }, tablas });
     assert.equal((await pedir("/api/frescura")).datos.negocio, null);
     assert.equal(de(ll, "negocio_").length, 0);
+  });
+  test("si falla la lectura de ventas, el contenido sigue avisando y el canal caído se nombra", async () => {
+    const caida = () => new Response("{}", { status: 500 });
+    simular({ tablas: { ...tablas, negocio_carga: caida } });
+    const r = await pedir("/api/frescura");
+    assert.equal(r.estado, 200);
+    assert.match(r.datos.contenido, /2026-12-29\|10\|3/);
+    assert.deepEqual([r.datos.negocio, r.datos.sin], [null, ["negocio"]]);
+    olvidarIdentidades();
+    simular({ tablas: { ...tablas, negocio_carga: caida, cuenta_metrica: caida } });
+    assert.equal((await pedir("/api/frescura")).estado, 502, "sin ningún canal no hay nada que comparar");
+  });
+});
+
+describe("después de escribir", () => {
+  test("la identidad recordada se olvida: la lectura siguiente vuelve a preguntar quién es", async () => {
+    const ll = simular();
+    await pedir("/api/cabecera");
+    await pedir("/api/cabecera");
+    assert.equal(de(ll, "/auth/v1/user").length, 1, "dos lecturas seguidas comparten la identidad");
+    await pedir("/api/plan", undefined, { metodo: "POST", body: {} });
+    await pedir("/api/cabecera");
+    assert.equal(de(ll, "/auth/v1/user").length, 3, "la escritura pregunta siempre, y la lectura posterior también");
+  });
+});
+
+describe("ventas", () => {
+  test("las citas del vigía se leen con la misma ventana que el vigía revisa", async () => {
+    const { DIAS_QUE_REVISA_EL_VIGIA } = await import("../server.mjs");
+    const { readFileSync } = await import("node:fs");
+    const py = readFileSync(new URL("../ingesta/tools/vigia_llamadas.py", import.meta.url), "utf8");
+    assert.equal(Number(/^ATRAS = dt\.timedelta\(days=(\d+)\)/m.exec(py)[1]), DIAS_QUE_REVISA_EL_VIGIA);
+    const ll = simular();
+    await pedir("/api/analisis?seccion=negocio");
+    const desde = new Date(Date.now() - DIAS_QUE_REVISA_EL_VIGIA * 86_400_000).toISOString().slice(0, 10);
+    const citas = de(ll, "/rest/v1/negocio_cita?select=id");
+    assert.equal(citas.length, 1);
+    assert.ok(citas[0].url.includes(`inicio=gte.${desde}`), "sin el filtro, una cita vieja queda para siempre en Llamadas sin resultado");
   });
 });
