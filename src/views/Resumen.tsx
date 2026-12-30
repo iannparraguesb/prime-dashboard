@@ -132,7 +132,7 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
         {grafico.etiquetas.length ? (
           <div className="dash-graficos">
             <section className="card dash-grafico">
-              <h2 className="dash-titulo">Alcance y visibilidad</h2>
+              <h2 className="dash-titulo">Vistas y alcance <span className="sec-alcance">{grafico.paso}</span></h2>
               <GraficoBarras
                 etiquetas={grafico.etiquetas}
                 series={[
@@ -145,7 +145,7 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
               />
             </section>
             <section className="card dash-grafico">
-              <h2 className="dash-titulo">Interacciones</h2>
+              <h2 className="dash-titulo">Interacciones <span className="sec-alcance">{grafico.paso}</span></h2>
               <GraficoBarras
                 etiquetas={grafico.etiquetas}
                 series={[
@@ -163,7 +163,8 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
         {negocio?.atribucion?.cobertura.ventas ? (
           <section className="card dash-bloque">
             <div className="dash-lado-cab">
-              <h2 className="dash-titulo">Top fuentes de facturación</h2>
+              {/* No sigue al selector de periodo: es todo lo que hay en el registro de llamadas. */}
+              <h2 className="dash-titulo">De dónde vinieron las ventas {negocio.cobertura.setter?.desde ? <span className="sec-alcance">desde el {diaMes(negocio.cobertura.setter.desde)}</span> : null}</h2>
               <a href="#negocio" className="dash-enlace">Ver ventas →</a>
             </div>
             <FuentesFacturacion n={negocio} />
@@ -210,7 +211,7 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
               </div>
             </div>
             <div className="card kpi dash-dinero">
-              <div className="kpi-lbl"><Icono nombre="megafono" size={13} /> Por cada US$1 en anuncios</div>
+              <div className="kpi-lbl"><Icono nombre="megafono" size={13} /> Vendido por US$1 en anuncios</div>
               <div className="kpi-val num" aria-busy={estadoNeg === "cargando"}>{estadoNeg !== "ok" || mesActual?.roas_total === null || mesActual?.roas_total === undefined ? NADA : `US$${mesActual.roas_total.toLocaleString("es-CL", { maximumFractionDigits: 1 })}`}</div>
               <div className="kpi-pie">
                 <EstadoVentas estado={estadoVentas} aviso={neg.aviso?.error} reintentar={reintentarNeg}>
@@ -236,7 +237,7 @@ export function Resumen({ d, equipo = true, jwt = null, admin = false }: { d: An
           <span className="kpi-lbl">Resumen rápido</span>
           <Fila titulo="Alcance total" sub={`últimos ${dias} días`} valor={compacto(alcance)} />
           <Fila titulo="Tasa de guardado" sub="guardados / alcance" valor={alcance && guardados !== null ? pct((guardados / alcance) * 100, 2) : NADA} />
-          <Fila titulo="Más guardada" sub={mejor[0] ? (mejor[0].primera_linea || "sin texto").slice(0, 34) : "sin publicaciones"} valor={compacto(mejor[0]?.guardados ?? null)} enlace={mejor[0]?.permalink ?? null} />
+          <Fila titulo="Más guardada" sub={mejor[0] ? mejor[0].primera_linea || "sin texto" : "sin publicaciones"} valor={compacto(mejor[0]?.guardados ?? null)} enlace={mejor[0]?.permalink ?? null} />
           <Fila titulo="Publicaciones" sub={hActual.length ? `+ ${num(hActual.length)} historias` : "sin historias capturadas"} valor={num(actual.length)} />
         </div>
 
@@ -379,7 +380,7 @@ function FuentesFacturacion({ n }: { n: NonNullable<Analisis["negocio"]> }) {
       {a.por_fuente.map((f) => (
         <div className="dash-fuente" key={f.fuente}>
           <div className="meta-mini-fila">
-            <span>{f.fuente === "Sin anotar" ? "Sin anotar" : f.fuente}</span>
+            <span>{f.fuente}</span>
             <strong className="num">{usd(f.ingresos_usd)} <small>· {num(f.ventas)} {f.ventas === 1 ? "venta" : "ventas"}{f.sin_monto ? ` · ${f.sin_monto} sin monto` : ""}</small></strong>
           </div>
           <div className="neg-meta-barra"><span style={{ width: `${(f.ingresos_usd / max) * 100}%` }} /></div>
@@ -405,10 +406,10 @@ function TarjetaPieza({ p, rango }: { p: FilaCalendario; rango: number }) {
       <div className="top-cuerpo">
         <p>{p.primera_linea || "Sin texto"}</p>
         <div className="top-mets">
-          <span title="Guardados"><Icono nombre="guardado" size={12} /> {compacto(p.guardados ?? null)}</span>
-          <span title="Alcance"><Icono nombre="alcance" size={12} /> {compacto(p.alcance ?? null)}</span>
-          <span title="Me gusta"><Icono nombre="like" size={12} /> {compacto(p.likes ?? null)}</span>
-          <span title="Comentarios"><Icono nombre="comentario" size={12} /> {compacto(p.comentarios ?? null)}</span>
+          <span title="Guardados"><Icono nombre="guardado" size={12} /> {compacto(p.guardados ?? null)}<span className="sr-only"> guardados</span></span>
+          <span title="Alcance"><Icono nombre="alcance" size={12} /> {compacto(p.alcance ?? null)}<span className="sr-only"> de alcance</span></span>
+          <span title="Me gusta"><Icono nombre="like" size={12} /> {compacto(p.likes ?? null)}<span className="sr-only"> me gusta</span></span>
+          <span title="Comentarios"><Icono nombre="comentario" size={12} /> {compacto(p.comentarios ?? null)}<span className="sr-only"> comentarios</span></span>
         </div>
         <small>{diaMes(p.fecha)}</small>
       </div>
@@ -450,6 +451,7 @@ function agrupar(piezas: FilaCalendario[], dias: number, ahora: number) {
   // Un periodo sin publicaciones suma 0 de piezas nuevas, no "sin dato".
   const serie = (s: Serie) => cubetas.map((c) => c[s] ?? (c.piezas ? null : 0));
   return {
+    paso: porDia ? "por día" : "por semana",
     etiquetas: cubetas.map((c) => diaMes(c.clave)),
     alcance: serie("alcance"),
     vistas: serie("vistas"),

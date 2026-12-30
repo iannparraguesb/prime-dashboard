@@ -75,3 +75,11 @@ export function ordenarCuentas<T extends { resumen: { mediana: number | null } }
     return (vb as number) - (va as number);
   });
 }
+
+/** Cuantas veces lo normal en esa cuenta, sin precision falsa: 1,8 · 34 · más de
+ *  100. Las cuentas grandes publican muchas pruebas que casi nadie ve, y contra
+ *  esa base un reel bueno da "335,6". */
+export function vecesTexto(ratio: number): string {
+  if (ratio > 100) return "más de 100x";
+  return `${ratio.toLocaleString("es-CL", { maximumFractionDigits: ratio < 10 ? 1 : 0 })}x`;
+}

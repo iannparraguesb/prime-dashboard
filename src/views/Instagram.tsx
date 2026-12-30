@@ -73,9 +73,10 @@ export function ConectarInstagram({ yo, jwt, recargar }: { yo: Yo; jwt: string |
                 <>
                   <span className="ig-confirmar">¿Seguro? Dejarás de ver tus datos.</span>
                   <button className="btn" disabled={ocupado} onClick={() => void desconectar()}>{ocupado ? "Desconectando…" : "Sí, desconectar"}</button>
-                  <button className="btn" disabled={ocupado} onClick={() => setConfirmar(false)}>Cancelar</button>
+                  {/* Foco en la opcion segura; al cancelar vuelve al boton que abrio la pregunta (NCE-063). */}
+                  <button className="btn" autoFocus disabled={ocupado} onClick={() => { setConfirmar(false); window.requestAnimationFrame(() => document.getElementById("ig-desconectar")?.focus()); }}>Cancelar</button>
                 </>
-              ) : <button className="btn" onClick={() => setConfirmar(true)}>Desconectar</button>}
+              ) : <button className="btn" id="ig-desconectar" onClick={() => setConfirmar(true)}>Desconectar</button>}
             </div>
           </div>
         </section>
@@ -105,7 +106,7 @@ export function ConectarInstagram({ yo, jwt, recargar }: { yo: Yo; jwt: string |
         </div>
         <h3 style={{ marginTop: "var(--e4)" }}>Lo que la app no hace</h3>
         <div className="ig-grilla">
-          {NO_HACEMOS.map((t) => <div key={t}>✕ {t}</div>)}
+          {NO_HACEMOS.map((t) => <div key={t}><Icono nombre="cerrar" size={13} />{t}</div>)}
         </div>
       </section>
     </div>

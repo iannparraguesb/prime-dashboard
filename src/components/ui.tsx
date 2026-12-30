@@ -48,7 +48,7 @@ export function horaCorta(iso: string | null | undefined): string {
   if (!iso) return NADA;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return NADA;
-  return d.toLocaleString(ES, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleString(ES, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 export const NOMBRE_FORMATO: Record<string, string> = {
@@ -74,11 +74,14 @@ export function Kpi({
   valor,
   pie,
   icono,
+  texto = false,
 }: {
   etiqueta: string;
   valor: string;
   pie?: string;
   icono?: NombreIcono;
+  /** El valor es una palabra, no una cifra: puede cortar en dos lineas. */
+  texto?: boolean;
 }) {
   return (
     <div className="card kpi">
@@ -86,7 +89,7 @@ export function Kpi({
         {icono ? <Icono nombre={icono} size={13} /> : null}
         {etiqueta}
       </div>
-      <div className="kpi-val num">{valor}</div>
+      <div className="kpi-val num" data-texto={texto || undefined}>{valor}</div>
       {pie ? <div className="kpi-pie">{pie}</div> : null}
     </div>
   );
@@ -119,18 +122,6 @@ export function Nota({ children }: { children: ReactNode }) {
 /** Cada tabla y cada ranking dice sobre que base esta calculado. */
 export function Base({ children }: { children: ReactNode }) {
   return <p className="base">{children}</p>;
-}
-
-export function Barra({ partes }: { partes: { valor: number; color: string; nombre: string }[] }) {
-  const total = partes.reduce((s, p) => s + p.valor, 0);
-  if (!total) return <div className="barra" />;
-  return (
-    <div className="barra" role="img" aria-label={partes.map((p) => `${p.nombre}: ${p.valor}`).join(", ")}>
-      {partes.map((p) => (
-        <span key={p.nombre} style={{ width: `${(p.valor / total) * 100}%`, background: p.color }} />
-      ))}
-    </div>
-  );
 }
 
 /** Variacion contra el periodo anterior, como la muestra Instagram. Sin base

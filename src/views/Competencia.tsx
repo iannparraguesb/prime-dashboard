@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { compacto, fechaCorta, haceCuanto, NADA } from "../components/ui";
+import { compacto, fechaCorta, haceCuanto, num, NADA } from "../components/ui";
 import { Icono } from "../components/icons";
-import { ordenarCuentas, resumirCuenta } from "../lib/competencia";
+import { ordenarCuentas, resumirCuenta, vecesTexto } from "../lib/competencia";
 import type { Analisis, PiezaCompetencia } from "../tipos";
 import { guardarSugerencia, tema, type FormatoIdea } from "../lib/ideas";
 import "./competencia.css";
@@ -14,6 +14,9 @@ const FORMATO: Record<string, string> = {
   IMAGEN: "Imagen",
   OTRO: "Otro",
 };
+
+/** Publicaciones por tanda: 60 de una vez eran 40.000 px de scroll en el celular. */
+const PASO = 20;
 
 /** Cada cuanto se pregunta por el estado mientras una cuenta se analiza. */
 const SONDEO_MS = 8000;
@@ -72,9 +75,12 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
   const cargar = useCallback(async () => {
     try {
       const r = await fetch("/api/competidores", { headers: auth });
-      setLista(await r.json());
-    } catch (e) {
-      setLista({ error: e instanceof Error ? e.message : String(e) });
+      const cuerpo = (await r.json().catch(() => ({}))) as Lista;
+      if (!r.ok || cuerpo.error) setLista((previa) => ({ ...previa, error: cuerpo.error ?? "El servidor no respondió." }));
+      else setLista(cuerpo);
+    } catch {
+      // Se conserva lo que ya estaba: un sondeo que falla no borra las cuentas de la pantalla.
+      setLista((previa) => ({ ...previa, error: "No pudimos conectarnos. Revisa tu conexión." }));
     }
   }, [auth]);
 
@@ -154,6 +160,8 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
 
   const [formato, setFormato] = useState<string | null>(null);
   const [orden, setOrden] = useState<"funciono" | "reciente" | "likes">("funciono");
+  const [cuantas, setCuantas] = useState(PASO);
+  useEffect(() => setCuantas(PASO), [periodo, cuentaActiva, formato, orden]);
   const [guardadas, setGuardadas] = useState<Set<string>>(new Set());
 
   const cuentas = useMemo(() => {
@@ -197,7 +205,7 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
       await guardarSugerencia(jwt, {
         clave: `competencia:${f}:${p.id}`, formato: f, origen: "competencia",
         titulo: `Tu versión de «${tema(p.primera_linea) || "esta publicación"}»`, hook: "Ponte a pensar en esto…",
-        motivo: p.ratio ? `A @${p.cuenta} le funcionó ${p.ratio.toLocaleString("es-CL", { maximumFractionDigits: 1 })}x más que su promedio.` : `Publicación de @${p.cuenta}.`,
+        motivo: p.ratio ? `A @${p.cuenta} le funcionó ${vecesTexto(p.ratio)} lo normal en su cuenta.` : `Publicación de @${p.cuenta}.`,
         referencia_url: p.permalink, referencia_thumb: p.thumb, referencia_cuenta: p.cuenta,
       });
       setGuardadas((prev) => new Set(prev).add(p.id));
@@ -216,8 +224,8 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
             <h2 id="espia-titulo">Tus competidores</h2>
             <p>Elige hasta {tope} cuentas. Leemos sus publicaciones desde Instagram y abajo ves lo que mejor les funcionó.</p>
           </div>
-          <div className="espia-cupo" data-lleno={lleno || undefined} aria-label={`${activas.length} de ${tope} cupos usados`}>
-            <strong>{activas.length}<span>/{tope}</span></strong>
+          <div className="espia-cupo" data-lleno={lleno || undefined} role="group" aria-label={lista ? `${activas.length} de ${tope} cupos usados` : "Cargando cupos"}>
+            <strong>{lista ? activas.length : NADA}<span>/{tope}</span></strong>
             <span className="espia-puntos" aria-hidden="true">
               {Array.from({ length: tope }, (_, k) => <i key={k} data-usado={k < activas.length || undefined} />)}
             </span>
@@ -225,7 +233,10 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
           </div>
         </header>
 
-        {lista?.error ? <div className="login-error" role="alert">No se pudo leer la lista: {lista.error}</div> : null}
+        {lista?.error ? <div className="login-error" role="alert">
+          <span>No pudimos leer tu lista de competidores. {lista.error}</span>
+          <button className="btn btn-mini" onClick={() => void cargar()}>Reintentar</button>
+        </div> : null}
 
         <div className="espia-grilla">
           {!lista ? Array.from({ length: 3 }, (_, k) => <div key={k} className="esq" style={{ height: 132 }} />) : null}
@@ -270,7 +281,7 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
                   <p className="espia-datos">
                     {compacto(c?.datos.seguidores ?? null)} seguidores
                     {" · "}
-                    {c?.resumen.porSemana == null ? NADA : `${c.resumen.porSemana.toLocaleString("es-CL")} posts/sem`}
+                    {c?.resumen.porSemana == null ? NADA : `${c.resumen.porSemana.toLocaleString("es-CL")} por semana`}
                     <small>Actualizada {haceCuanto(v.analizada_en)}</small>
                   </p>
                 )}
@@ -282,7 +293,8 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
                       <button className="btn" data-variante="peligro" disabled={ocupada === v.id} onClick={() => void quitar(v)}>
                         {ocupada === v.id ? "Quitando…" : "Sí, quitar"}
                       </button>
-                      <button className="btn" onClick={() => setConfirmando(null)}>Cancelar</button>
+                      {/* Foco en la opcion segura; al cancelar vuelve al boton que abrio la pregunta (NCE-063). */}
+                      <button className="btn" autoFocus onClick={() => { setConfirmando(null); window.requestAnimationFrame(() => document.getElementById(`quitar-${v.id}`)?.focus()); }}>Cancelar</button>
                     </>
                   ) : (
                     <>
@@ -298,7 +310,7 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
                           Sus anuncios <Icono nombre="externo" size={11} />
                         </a>
                       )}
-                      <button className="btn espia-quitar" onClick={() => setConfirmando(v.id)} aria-label={`Quitar a @${v.username}`}>
+                      <button className="btn espia-quitar" id={`quitar-${v.id}`} onClick={() => setConfirmando(v.id)} aria-label={`Quitar a @${v.username}`}>
                         Quitar
                       </button>
                     </>
@@ -326,7 +338,7 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
                   disabled={guardando}
                   autoComplete="off"
                 />
-                <button className="btn" data-variante="oro" disabled={guardando || !entrada.trim()}>
+                <button className="btn btn-primario" disabled={guardando || !entrada.trim()}>
                   {guardando ? "Agregando…" : `Agregar · quedan ${tope - activas.length}`}
                 </button>
                 <span>Debe ser pública y de empresa o creador.</span>
@@ -355,7 +367,7 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
       <div className="card filtros comp-filtros">
         {cuentaActiva ? (
           <button className="chip" aria-pressed="true" onClick={() => setCuentaActiva(null)} title="Ver todas las cuentas">
-            Solo @{cuentaActiva} ✕
+            Solo @{cuentaActiva} <Icono nombre="cerrar" size={12} />
           </button>
         ) : null}
         <div className="chips" role="group" aria-label="Formato">
@@ -376,22 +388,27 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
       </div>
 
       {biblioteca.length ? (
+        <section>
+        <p className="sec-intro">
+          {num(biblioteca.length)} {biblioteca.length === 1 ? "publicación" : "publicaciones"}. «5x lo normal» quiere
+          decir que tuvo cinco veces los me gusta y comentarios de una publicación típica de esa misma cuenta.
+        </p>
         <div className="top-grilla">
-          {biblioteca.slice(0, 60).map((p) => (
+          {biblioteca.slice(0, cuantas).map((p) => (
             <article className="top-pieza comp-lib" key={p.id}>
               <a className="top-media" href={p.permalink ?? undefined} target="_blank" rel="noreferrer">
                 <Miniatura pieza={p} />
-                {p.ratio !== null && p.ratio >= 1.5 ? <span className="top-rango">Le funcionó {p.ratio.toLocaleString("es-CL", { maximumFractionDigits: 1 })}x</span> : null}
+                {p.ratio !== null && p.ratio >= 1.5 ? <span className="top-rango">{vecesTexto(p.ratio)} lo normal</span> : null}
                 <span className="top-formato">@{p.cuenta} · {FORMATO[p.formato ?? ""] ?? "Post"}</span>
               </a>
               <div className="top-cuerpo">
                 <p>{p.primera_linea || "Sin texto"}</p>
                 <div className="top-mets">
-                  <span title="Me gusta"><Icono nombre="like" size={12} /> {compacto(p.likes)}</span>
-                  <span title="Comentarios"><Icono nombre="comentario" size={12} /> {compacto(p.comentarios)}</span>
+                  <span title="Me gusta"><Icono nombre="like" size={12} /> {compacto(p.likes)}<span className="sr-only"> me gusta</span></span>
+                  <span title="Comentarios"><Icono nombre="comentario" size={12} /> {compacto(p.comentarios)}<span className="sr-only"> comentarios</span></span>
                   <small>{fechaCorta(p.fecha)}</small>
                 </div>
-                {conIdeas ? (
+                {conIdeas && editable ? (
                   <button className="btn" disabled={guardadas.has(p.id)} onClick={() => void guardarIdea(p)}>
                     {guardadas.has(p.id) ? "Guardada en tu banco" : "Guardar idea"}
                   </button>
@@ -400,9 +417,15 @@ export function Competencia({ d, jwt, recargar, editable, conIdeas }: { d: Anali
             </article>
           ))}
         </div>
+        {biblioteca.length > cuantas ? (
+          <div className="ver-mas">
+            <button className="btn" onClick={() => setCuantas((n) => n + PASO)}>Ver más ({num(biblioteca.length - cuantas)})</button>
+          </div>
+        ) : null}
+        </section>
       ) : (
         <div className="card" style={{ padding: "var(--e5)", color: "var(--texto-2)" }}>
-          {lista && !activas.length
+          {lista?.filas && !activas.length
             ? "Agrega tu primer competidor arriba. Sus mejores publicaciones aparecen aquí apenas termine el análisis."
             : analizando && !cuentas.length
               ? "Estamos analizando tus competidores. Sus publicaciones aparecen aquí apenas termine."
