@@ -33,11 +33,11 @@ El sheet es la fuente de verdad de las ventas. Este script nunca adivina:
 """
 import argparse
 import datetime as dt
-import os
 import re
 import sys
 import unicodedata
 import urllib.parse
+from collections import Counter
 
 import finanzas_excel as fx
 
@@ -101,9 +101,12 @@ def candidatos(nombre, claves):
     return [c for c in claves if calza(k, c)]
 
 
-def quien(s):
-    """El nombre solo se muestra al correrlo a mano: los logs de Actions de este repo son públicos."""
-    return "(nombre oculto)" if os.environ.get("GITHUB_ACTIONS") else s["prospecto"]
+def informar(estado, s, tipo, detalle):
+    """Una línea por persona, solo al correrlo a mano. En Actions no se imprime nada aquí: fecha,
+    resultado y monto identifican a alguien aunque falte el nombre, y el log es público (NCE-046)."""
+    if not fx.en_publico():
+        # eval-ok: logs-publicos-sin-datos-de-alumnos solo corre a mano: en Actions en_publico() es True
+        print(f"  [{estado}] {s['fecha']} {s['prospecto']}: {detalle or tipo}")
 
 
 def ghl(metodo, ruta, cuerpo=None):
@@ -157,13 +160,13 @@ def main():
         claves = candidatos(s["prospecto"], por_nombre)
         opps = [o for k in claves for o in por_nombre[k]]
         if len(claves) > 1 or len({o["contact"]["id"] if o.get("contact") else o["id"] for o in opps}) > 1:
-            sin_resolver.append((s, f"{len(claves)} personas posibles en GHL"))
+            sin_resolver.append((s, "varias personas posibles en GHL", None))
             continue
         if opps:
             ya = [o for o in opps if o["pipelineStageId"] == id_etapa[destino]]
             o = ya[0] if ya else (opps[0] if len(opps) == 1 else None)
             if o is None:
-                sin_resolver.append((s, f"{len(opps)} oportunidades abiertas para la misma persona"))
+                sin_resolver.append((s, "varias oportunidades abiertas para la misma persona", None))
                 continue
             actual = nombre_etapa.get(o["pipelineStageId"], "?")
             # Fuera de una compra, la oportunidad tiene que ser la agenda de esta
@@ -171,7 +174,7 @@ def main():
             # "Juan" del sheet nunca mueve a otro "Juan" de hace meses.
             creada = dt.date.fromisoformat(o["createdAt"][:10])
             if r != "Cerró" and not (s["fecha"] - dt.timedelta(days=45) <= creada <= s["fecha"] + dt.timedelta(days=1)):
-                sin_resolver.append((s, f"la oportunidad de GHL es del {creada}, lejos de la llamada"))
+                sin_resolver.append((s, "la oportunidad de GHL es de otra época", f"la oportunidad de GHL es del {creada}, lejos de la llamada"))
                 continue
             cuerpo = {}
             if actual != destino:
@@ -185,8 +188,9 @@ def main():
             if not cuerpo:
                 al_dia += 1
                 continue
-            texto = f"{actual} → {destino}" if "pipelineStageId" in cuerpo else f"monto vacío → {monto:,.0f}"
-            cambios.append((s, "PUT", f"/opportunities/{o['id']}", {"pipelineId": pipe["id"], **cuerpo}, texto))
+            tipo, texto = (("etapa movida", f"({r}) {actual} → {destino}") if "pipelineStageId" in cuerpo else
+                           ("monto completado", f"({r}) monto vacío → {monto:,.0f}"))
+            cambios.append((s, "PUT", f"/opportunities/{o['id']}", {"pipelineId": pipe["id"], **cuerpo}, tipo, texto))
             continue
 
         if r != "Cerró":
@@ -197,20 +201,20 @@ def main():
         k = norm(s["prospecto"])
         mismos = [c for c in contactos if calza(k, norm(c.get("contactName") or f"{c.get('firstName', '')} {c.get('lastName', '')}"))]
         if len(mismos) != 1:
-            sin_resolver.append((s, "compró y no está en GHL" if not mismos else f"{len(mismos)} contactos con ese nombre"))
+            sin_resolver.append((s, "compró y no está en GHL" if not mismos else "varios contactos con ese nombre", None))
             continue
         c = mismos[0]
         cambios.append((s, "POST", "/opportunities/", {
             "locationId": fx.ENV["GHL_LOCATION_ID"], "pipelineId": pipe["id"], "pipelineStageId": id_etapa[CERRADA],
             "contactId": c["id"], "name": s["prospecto"].replace(";", "ñ"), "status": "open",
             **({"monetaryValue": monto} if monto else {}),
-        }, f"sin oportunidad → nueva en {CERRADA}"))
+        }, "oportunidad creada", f"({r}) sin oportunidad → nueva en {CERRADA}"))
 
     print(f"{len(personas)} personas con resultado en el sheet · {al_dia} ya al día · {len(cambios)} por cambiar · "
           f"{respetadas} con un cambio más reciente en GHL (se respeta) · {sin_oportunidad} sin oportunidad en GHL · "
           f"{len(sin_resolver)} por revisar")
-    fallas = 0
-    for s, metodo, ruta, cuerpo, texto in cambios:
+    fallas, cuenta = 0, Counter()
+    for s, metodo, ruta, cuerpo, tipo, texto in cambios:
         estado = "plan"
         if a.aplicar:
             # La falla de una persona no corta a las demás (NCE-047): se cuenta y el job queda en rojo.
@@ -221,9 +225,13 @@ def main():
                 fallas += 1
                 codigo = re.search(r"HTTP \d+", str(e))
                 estado = f"FALLA {codigo.group() if codigo else type(e).__name__}"
-        print(f"  [{estado}] {s['fecha']} {quien(s)} ({resultado(s)}): {texto}")
-    for s, motivo in sin_resolver:
-        print(f"  [revisar] {s['fecha']} {quien(s)}: {motivo}")
+        cuenta[estado, tipo] += 1
+        informar(estado, s, tipo, texto)
+    for s, motivo, detalle in sin_resolver:
+        cuenta["revisar", motivo] += 1
+        informar("revisar", s, motivo, detalle)
+    for (estado, tipo), n in cuenta.items():
+        print(f"  [{estado}] {tipo}: {n}")
     if not a.aplicar and cambios:
         print("Nada se escribió. Corre con --aplicar para hacerlo.")
     return 1 if fallas else 0

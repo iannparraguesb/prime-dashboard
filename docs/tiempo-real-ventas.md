@@ -11,17 +11,26 @@ Supabase pg_cron ─────────────────────
 
 | Cómo llega | Qué hace | Cuánto tarda en llegar a la base |
 |---|---|---|
-| Aviso del sheet | Panel al día. No escribe en GHL | Cerca de 30 segundos después de la última edición |
+| Aviso del sheet | Panel al día. No escribe en GHL, salvo que el vigía esté atrasado (ver abajo) | Cerca de 30 segundos después de la última edición |
 | Aviso de GHL | Lo mismo | Cerca de 40 segundos |
 | Reloj, cada 10 minutos | Lo mismo, por si un aviso no llegó | Hasta unos 11 minutos |
 | Reloj, minutos 5 y 35 | Panel, y además mueve etapas y tareas en GHL ([vigía](vigia-llamadas.md)) | |
 
 Son estimaciones a partir de corridas anteriores, no una medición de punta a punta: mídelo en el paso 7. Si
-justo hay otra corrida en curso, el aviso espera a que termine (con el vigía puede sumar un par de minutos). Un
-panel que ya está abierto muestra lo nuevo al recargar.
+justo hay otra corrida en curso, el aviso espera a que termine (con el vigía puede sumar un par de minutos).
+
+Un panel que ya está abierto no hay que recargarlo: con la pestaña del navegador a la vista, pregunta cada 45
+segundos si hay algo nuevo (`/api/frescura`) y vuelve a pedir solo lo que cambió. Esos segundos se suman a los de la
+tabla.
 
 **Por qué un aviso no mueve etapas en GHL.** Si alguien elige "Cerró" por error y lo corrige a los 20 segundos, la
 oportunidad ya estaría en Cerrada, y de ahí no se vuelve sola. El vigía revisa dos veces por hora.
+
+**La excepción: el vigía atrasado.** GitHub guarda una sola corrida en espera, y un aviso puede reemplazar a la del
+reloj. Por eso cada corrida mira cuándo pasó el vigía por última vez (fila `vigia_ultimo` de la tabla `config`). Si
+fue hace más de 30 minutos, lo hace esa misma corrida, aunque venga de un aviso. Antes espera un minuto y vuelve a
+leer el sheet, para que una corrección alcance a entrar. De noche, con el reloj apagado, pasa lo mismo con el primer
+aviso.
 
 ## Activarlo
 
@@ -31,6 +40,9 @@ El orden importa: cada paso usa el anterior.
 
 2. **Aplicar la migración** `supabase/migrations/0023_vigia_llamadas.sql` en el editor SQL de Supabase. Sin ella todo
    funciona, menos la sección "Llamadas sin resultado".
+
+   Después, en una consulta aparte y sola, aplica `supabase/migrations/0026_ranking_por_cuenta.sql`. Hace rápidas las
+   pestañas Dashboard y Publicaciones. No cambia ningún dato, y el panel funciona con o sin ella.
 
 3. **Crear el token de GitHub.** GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token.
    - Repository access: solo `iannparraguesb/prime-dashboard`.
@@ -52,9 +64,15 @@ El orden importa: cada paso usa el anterior.
    curl -i -X POST https://app.primeclubacademy.io/api/hooks/ventas -H "x-hook-secret: EL_SECRETO"
    ```
 
-5. **Encender el reloj.** Abre `supabase/reloj_vigia.sql`, reemplaza `PEGA_AQUI_EL_TOKEN` por el token del paso 3 y
-   corre el archivo completo en el editor SQL de Supabase. No guardes el archivo con el token puesto. Enciende
-   Ventas, Instagram (cada hora) y el diario (06:40 de Chile).
+5. **Encender el reloj.**
+   1. Supabase → Integrations → Vault → Secrets → Add new secret. Nombre: `gh_vigia_token`. Valor: el token del paso
+      3, sin espacios. Si ya existe, edítalo.
+   2. Corre `supabase/reloj_vigia.sql` completo, tal como está, en el editor SQL. Si falta el secreto, lo dice y no
+      programa nada. Enciende Ventas, Instagram (cada hora) y el diario (06:40 de Chile).
+
+   El token no se escribe nunca en el editor SQL: Postgres anota en su log el texto de lo que se corre ahí. Si alguna
+   vez corriste una versión anterior de este archivo con el token pegado, crea uno nuevo, cámbialo en Vault y en
+   Vercel (`GH_WORKFLOW_TOKEN`, si es el mismo) y borra el viejo en GitHub.
 
 6. **Avisos del sheet.** Con una cuenta que pueda editar el sheet:
    1. Sheet → Extensiones → Apps Script. Borra lo que haya y pega `ingesta/apps-script/aviso_panel.gs`.
@@ -65,8 +83,8 @@ El orden importa: cada paso usa el anterior.
    Se instala una vez y sirve para todos los que editan. Si esa cuenta pierde el acceso al sheet, hay que instalarlo
    desde otra.
 
-7. **Comprobar el sheet.** Cambia una nota en la pestaña "Llamadas", espera un minuto y recarga Ventas. "Ventas
-   actualizadas" tiene que decir que fue recién.
+7. **Comprobar el sheet.** Con Ventas abierta, cambia una nota en la pestaña "Llamadas" y espera un par de minutos sin
+   recargar. La línea "Sheet del setter" tiene que decir que fue recién.
 
 8. **Avisos de GHL.** No se puede crear por API: va a mano. Automation → Workflows → Create Workflow → Start from
    scratch. Nombre: "Avisar al panel".
@@ -96,18 +114,23 @@ El orden importa: cada paso usa el anterior.
 - **Panel:** en Ventas, la línea de cada fuente ("Sheet del setter", "GoHighLevel") no debería pasar de 15 minutos entre
   las 9:00 y las 23:00. Si una se atrasa más de 2 horas en ese horario, el panel la marca como atrasada.
 - **GitHub → Actions:** "Ventas · solo panel" (avisos y reloj) y "Ventas · panel y vigía" (minutos 5 y 35). Una corrida
-  "cancelled" es normal: esperaba su turno y llegó otra más nueva que lee lo mismo.
+  "cancelled" esperaba su turno y llegó otra más nueva. No se pierde nada: la nueva lee lo mismo, y si la cancelada
+  era la del vigía, una de las siguientes hace su trabajo. Cuando eso pasa, el resumen de esa corrida lo dice, aunque
+  se llame "solo panel".
 - **Reloj**, en el editor SQL de Supabase (204 = aceptado, 401 = token vencido, 422 = el workflow no está en `main`):
   `select status_code, created from net._http_response order by created desc limit 10;`
+- **Vigía**, en el editor SQL (entre las 9:00 y las 23:00 no debería pasar de una hora):
+  `select to_timestamp(valor) from config where clave = 'vigia_ultimo';`
 
 | Síntoma | Causa probable |
 |---|---|
 | El aviso responde 401 | El secreto no es el mismo en los dos lados |
 | Responde 503 "no está configurado" | Falta `HOOK_VENTAS_SECRET` en Vercel, mide menos de 32, o faltó el Redeploy |
 | Responde 503 "no se pudo iniciar" | `GH_WORKFLOW_TOKEN` vencido o sin permiso de Actions, o falta `GH_REPO` |
-| Responde 429 | Más de 30 avisos en un minuto (una importación masiva). El reloj se pone al día solo |
-| La corrida está en rojo en "Panel al día" | El sheet dejó de ser público o venció el token de GHL. El log dice cuál de los dos |
-| Una llamada no aparece | El log dice qué fila del sheet tiene la fecha mal escrita |
+| Responde 429 | Más de 30 avisos con el secreto correcto en un minuto, sumando el sheet y GHL (una importación masiva). El sheet espera lo que pide el panel y reintenta; si no alcanza, el reloj se pone al día solo |
+| La corrida está en rojo en "Panel al día" | El log dice cuál: el sheet dejó de ser público, venció el token de GHL, GHL entregó una lista incompleta (`RespuestaIncompleta`), o hay filas del sheet sin una fecha que se entienda |
+| Una llamada no aparece, o el log dice "fila(s) del sheet sin una fecha que se entienda" | En la columna Fecha del sheet hay una celda vacía, mal escrita o con un texto como "TOTAL DIC". El log público no dice qué fila es. Para verla, corre a mano `python3 ingesta/tools/vigia_llamadas.py`: sin parámetros no escribe nada. Mientras siga ahí, la corrida queda en rojo, pero todo lo demás se actualiza |
+| "Una hora después de cada llamada" sale omitido | GHL no se pudo leer entero en esa corrida. No se escribe en GHL con datos a medias; se reintenta en la siguiente |
 
 ## Apagarlo
 
@@ -125,4 +148,10 @@ Apagado todo, queda el horario de GitHub: varias veces al día, a deshora.
 - **Una tabla, un escritor.** Solo `sync-ventas.yml` carga el sheet y GHL; el diario carga el gasto. Si los dos
   escribieran, el que leyó antes y terminó después pisaría lo nuevo con lo viejo.
 - **Una corriendo y una en espera** (`concurrency`). Un aviso que llega durante una corrida queda esperando y lee todo
-  al empezar. Si llegan más, el último reemplaza al que esperaba.
+  al empezar. Si llegan más, el último reemplaza al que esperaba. El vigía no depende de que su corrida sobreviva a la
+  espera: decide por la hora de su última pasada, no por quién disparó la corrida.
+- **Una lista incompleta es una falla, no un dato.** Se compara lo leído con el total que informa GHL. Si falta algo, se
+  relee dos veces y después se deja todo como estaba, en rojo. Antes, una respuesta vacía borraba filas del panel y
+  hacía que el vigía creara oportunidades repetidas.
+- **El log público solo tiene conteos.** Fecha, resultado y monto identifican a una persona aunque falte el nombre, y el
+  número de fila se puede cruzar con el sheet. El detalle se ve corriendo los scripts a mano.

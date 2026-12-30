@@ -290,8 +290,8 @@ def main():
         marcar(filas, lambda v: {"estado": "listo", "ultimo_error": None,
                                  "nombre": v.get("nombre") or datos.get("name"),
                                  "analizada_en": ahora()})
-        print(f"  ✅ {etiqueta}: {datos.get('followers_count'):,} seguidores · "
-              f"{len(piezas)} piezas guardadas")
+        # Sin los seguidores: ese número es público en Instagram y dice de qué cuenta se trata.
+        print(f"  ✅ {etiqueta}: {len(piezas)} piezas guardadas")
         return True
 
     ok = fallos = 0

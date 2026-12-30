@@ -6,8 +6,8 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 
-const SQL = (await readFile(new URL("../supabase/reloj_vigia.sql", import.meta.url), "utf8")).replace(/^create extension.*$/gm, "");
-const conToken = (t) => SQL.replace("'PEGA_AQUI_EL_TOKEN'", `'${t}'`);
+const ARCHIVO = await readFile(new URL("../supabase/reloj_vigia.sql", import.meta.url), "utf8");
+const SQL = ARCHIVO.replace(/^create extension.*$/gm, "");
 
 const db = new PGlite();
 await db.exec(`
@@ -23,21 +23,35 @@ await db.exec(`
     returns bigint language sql as $$ insert into net.pedidos (url, body, headers) values (url, body, headers) returning id $$;
   create table vault.secrets (id uuid default gen_random_uuid(), name text unique, secret text);
   create view vault.decrypted_secrets as select id, name, secret as decrypted_secret from vault.secrets;
-  create function vault.create_secret(s text, n text, d text) returns uuid language sql as $$ insert into vault.secrets (name, secret) values (n, s) returning id $$;
-  create function vault.update_secret(i uuid, s text) returns void language sql as $$ update vault.secrets set secret = s where id = i $$;
   select cron.schedule('vigia-llamadas', '5,35 * * * *', 'select 1');`);
 
 const trabajos = async () => (await db.query("select jobname, schedule, command from cron.job order by jobname")).rows;
 const pedidos = async () => (await db.query("select * from net.pedidos order by id")).rows;
 
-test("sin pegar el token no programa nada", async () => {
-  await assert.rejects(db.exec(SQL), /Falta pegar el token/);
+/** Lo que hace la pantalla de Vault: guardar o cambiar el secreto. */
+const enVault = (t) => db.query("insert into vault.secrets (name, secret) values ('gh_vigia_token', $1) on conflict (name) do update set secret = excluded.secret", [t]);
+
+test("el archivo no pide ni crea el token: con DDL, Postgres anota en su log todo lo que se envía", () => {
+  const codigo = ARCHIVO.replace(/^\s*--.*$/gm, "");
+  assert.doesNotMatch(codigo, /PEGA_AQUI|create_secret|update_secret|insert into vault/i);
+  // El único github_pat_ es el patrón que revisa el formato.
+  assert.deepEqual(codigo.match(/'[^']*github_pat_[^']*'/g).filter((x) => !/^'\^|no es un token/.test(x)), []);
+});
+
+test("sin el secreto en Vault, o con uno que no es un token, no programa nada y dice qué hacer", async () => {
+  await assert.rejects(db.exec(SQL), /Falta el secreto gh_vigia_token en Vault/);
+  for (const malo of ["ghp_otro", "github_pat_con espacio", "github_pat_salto\n"]) {
+    await enVault(malo);
+    await assert.rejects(db.exec(SQL), (e) => /no es un token de GitHub/.test(e.message) && !e.message.includes(malo));
+  }
   assert.deepEqual((await trabajos()).map((t) => t.jobname), ["vigia-llamadas"]);
 });
 
-test("correrlo dos veces deja cuatro relojes, el token nuevo y ninguno viejo", async () => {
-  await db.exec(conToken("github_pat_viejo"));
-  await db.exec(conToken("github_pat_nuevo"));
+test("correrlo dos veces deja cuatro relojes, usa el token vigente de Vault y borra el reloj viejo", async () => {
+  await enVault("github_pat_viejo");
+  await db.exec(SQL);
+  await db.exec(SQL);
+  await enVault("github_pat_nuevo");
   assert.deepEqual((await trabajos()).map((t) => t.jobname), ["reloj-diario", "reloj-instagram", "reloj-ventas-panel", "reloj-ventas-vigia"]);
   assert.deepEqual((await db.query("select secret from vault.secrets")).rows, [{ secret: "github_pat_nuevo" }]);
 });

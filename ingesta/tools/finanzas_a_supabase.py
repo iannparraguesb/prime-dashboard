@@ -21,7 +21,8 @@ Extrae con las mismas funciones que tools/finanzas_excel.py: el Excel y el panel
 Escribe con SUPABASE_SERVICE_KEY (la única que puede escribir esas tablas). No guarda email ni teléfono.
 
 Si GHL o el sheet fallan, lo ya cargado queda como estaba, la otra fuente se carga igual
-y el script termina con error para que la corrida se vea en rojo.
+y el script termina con error para que la corrida se vea en rojo. También termina con error
+mientras el sheet tenga filas que no se entienden: lo demás se carga igual.
 """
 import argparse
 import datetime as dt
@@ -62,11 +63,11 @@ def upsert(tabla, filas):
     print(f"  {tabla}: {len(filas)} filas")
 
 
-def leer(tabla, consulta):
-    """Todas las filas, de a 1.000 (el tope de PostgREST), ordenadas por id."""
+def leer(tabla, consulta, orden="id"):
+    """Todas las filas, de a 1.000 (el tope de PostgREST), ordenadas por su clave."""
     filas = []
     while True:
-        req = urllib.request.Request(f"{URL}/{tabla}?{consulta}&order=id&limit=1000&offset={len(filas)}",
+        req = urllib.request.Request(f"{URL}/{tabla}?{consulta}&order={orden}&limit=1000&offset={len(filas)}",
                                      headers={"apikey": KEY, "Authorization": f"Bearer {KEY}"})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
@@ -78,14 +79,36 @@ def leer(tabla, consulta):
             return filas
 
 
-def sincronizar(tabla, filtro, filas):
+def sincronizar(tabla, filtro, filas, conservar=None, columnas="id"):
     """Deja el tramo igual a `filas` sin vaciarlo nunca: primero inserta o actualiza,
-    después borra solo lo que ya no está en la fuente. El panel puede leer en medio."""
+    después borra solo lo que ya no está en la fuente. El panel puede leer en medio.
+    `conservar(fila)` salva del borrado a una fila cargada; mira `columnas`."""
+    if not filas:
+        raise RuntimeError(f"{tabla}: la fuente vino vacía, no se borra nada")
     upsert(tabla, filas)
     vigentes = {f["id"] for f in filas}
-    sobran = [x["id"] for x in leer(tabla, f"select=id&{filtro}") if x["id"] not in vigentes]
+    sobran = [x["id"] for x in leer(tabla, f"select={columnas}&{filtro}")
+              if x["id"] not in vigentes and not (conservar and conservar(x))]
     for i in range(0, len(sobran), 100):
         rest("DELETE", f"{tabla}?id=in.({','.join(sobran[i:i + 100])})", prefer="return=minimal")
+
+
+def nombre_clave(prospecto):
+    return " ".join((prospecto or "").lower().split())
+
+
+def puede_ser_ilegible(cargada):
+    """True si esta llamada del panel podría ser una fila del sheet que hoy no se entiende: la misma
+    persona o, si a la fila también le falta el nombre, el mismo resultado y monto. Un "TOTAL DIC"
+    en la columna Fecha no es nadie, así que no protege a ninguna."""
+    for f in fx.FILAS_ILEGIBLES:
+        if f["prospecto"]:
+            if nombre_clave(f["prospecto"]) == nombre_clave(cargada.get("prospecto")):
+                return True
+        elif f["resultado"] and f["resultado"] == cargada.get("resultado") and \
+                float(f["monto"] or 0) == float(cargada.get("monto_usd") or 0):
+            return True
+    return False
 
 
 def filas_setter(setter):
@@ -97,7 +120,7 @@ def filas_setter(setter):
     vistos = {}
     filas = []
     for s in setter:
-        base = f"{s['fecha']}|{' '.join(s['prospecto'].lower().split())}"
+        base = f"{s['fecha']}|{nombre_clave(s['prospecto'])}"
         vistos[base] = vistos.get(base, 0) + 1
         clave = base if vistos[base] == 1 else f"{base}#{vistos[base]}"
         filas.append({
@@ -117,10 +140,7 @@ def cargar_setter(setter):
     if not filas:
         print("  el sheet vino sin llamadas: no se toca el registro ya cargado")
         return filas
-    if fx.FILAS_ILEGIBLES:
-        upsert("negocio_llamada", filas)
-    else:
-        sincronizar("negocio_llamada", "id=not.is.null", filas)
+    sincronizar("negocio_llamada", "id=not.is.null", filas, puede_ser_ilegible, "id,prospecto,resultado,monto_usd")
     cobertura("setter", min(s["fecha"] for s in setter), dt.date.today(),
               f"Sheet del setter ({fx.SHEET_SETTER}), descargado {dt.date.today()}. Antes del inicio = sin dato.")
     return filas
@@ -219,6 +239,9 @@ def cargar_ventas(desde):
                   "El panel conserva lo anterior.", file=sys.stderr)
             ok = False
         fallas += not ok
+        if ok and nombre == "GHL":
+            # sync-ventas.yml no escribe en GHL si en esta corrida no se pudo leer entero.
+            fx.salida_de_paso("ghl", "ok")
     return fallas
 
 
@@ -232,7 +255,12 @@ def main():
         cargar_gasto(a.desde, a.hasta)
     fallas = cargar_ventas(a.desde) if a.solo != "gasto" else 0
     print("Listo." if not fallas else f"Terminó con {fallas} fuente(s) sin actualizar.")
-    return 1 if fallas else 0
+    ilegibles = len(fx.FILAS_ILEGIBLES)
+    if ilegibles:
+        # Rojo a propósito: esas llamadas no están en el panel, o están como eran antes.
+        print(f"  ! {ilegibles} fila(s) del sheet sin una fecha que se entienda: corrígelas en la columna Fecha. "
+              "Todo lo demás quedó al día.", file=sys.stderr)
+    return 1 if fallas or ilegibles else 0
 
 
 if __name__ == "__main__":

@@ -16,6 +16,12 @@ El mismo workflow corre también con cada aviso del sheet o de GHL y cada 10 min
 `vigia_llamadas.py --citas`, que actualiza las citas del panel sin escribir en GHL. Así una llamada recién anotada
 sale de "Llamadas sin resultado" sin esperar al vigía. Ver [tiempo-real-ventas.md](tiempo-real-ventas.md).
 
+Si pasaron más de 30 minutos desde el último vigía, cualquiera de esas corridas hace los pasos 2 a 4, después de un
+minuto de pausa (`vigia_llamadas.py --turno` lo decide). Un aviso puede reemplazar en la espera a la corrida del reloj,
+y sin esto el vigía podría no correr en toda una tarde.
+
+Los pasos 2 y 3 solo corren si en esa corrida GHL se leyó entero.
+
 ## Qué decide
 
 | Lo que encuentra | Qué hace en GHL |
@@ -38,7 +44,8 @@ No sabe si alguien compró hasta que una persona lo anota en el sheet o en GHL. 
 
 ## Activarlo
 
-Los pasos están en [tiempo-real-ventas.md](tiempo-real-ventas.md#activarlo). Sin el reloj funciona igual, pero con el
+Los pasos están en [tiempo-real-ventas.md](tiempo-real-ventas.md#activarlo). El token de GitHub que usa el reloj va en
+Vault, con el nombre `gh_vigia_token`, y nunca en el editor SQL. Sin el reloj funciona igual, pero con el
 horario de GitHub: pocas veces al día y a deshora.
 
 ## Reglas que dejó este arreglo
@@ -47,4 +54,7 @@ horario de GitHub: pocas veces al día y a deshora.
   fallaba el sheet. Ventas tiene su propio workflow.
 - **Un nombre solo no identifica a nadie.** El cruce por nombre dejó 13 llamadas pegadas en "Agendada". La cita aporta
   el contacto y el día.
-- **El repo es público y sus logs también.** Ningún script de ventas imprime nombres en Actions.
+- **El repo es público y sus logs también.** En Actions, los scripts de ventas imprimen solo conteos: ni nombres, ni
+  fechas, ni resultados o montos por persona.
+- **Una lista vacía o cortada no es "nadie tiene oportunidad".** Se compara con el total que informa GHL antes de
+  escribir.
