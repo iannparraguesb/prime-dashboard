@@ -69,7 +69,19 @@ export function FichaCliente({
   const sucio = (Object.keys(b) as (keyof Borrador)[]).some((k) => b[k] !== inicial[k]);
   const puede = editable && clientes.disponible;
 
-  useEffect(() => setB(inicial), [inicial]);
+  // Si la ficha cambia por fuera (otra persona, o el refresco automatico de Ventas), se
+  // actualizan los campos sin tocar; lo que se esta escribiendo se queda. Al guardar, la
+  // version del servidor manda en todos.
+  const base = useRef(inicial);
+  const guardando = useRef(false);
+  useEffect(() => {
+    const antes = base.current;
+    base.current = inicial;
+    const guardada = guardando.current;
+    guardando.current = false;
+    setB((x) => (guardada ? inicial : Object.fromEntries((Object.keys(x) as (keyof Borrador)[])
+      .map((k) => [k, x[k] === antes[k] ? inicial[k] : x[k]])) as unknown as Borrador));
+  }, [inicial]);
 
   // Historial de esta persona en el sheet y en GHL, del más nuevo al más viejo.
   const historial = useMemo(() => {
@@ -124,12 +136,14 @@ export function FichaCliente({
     ev?.preventDefault();
     if (!puede || !sucio || Object.keys(errores).length) return;
     setEstado({ t: "guardando" });
+    guardando.current = true;
     try {
       await clientes.guardarFicha(c.id, c.nombre, cambios);
       setEstado({ t: "guardado" });
       setAvisoSalir(false);
     } catch (e) {
       setEstado({ t: "error", msg: e instanceof Error ? e.message : "No se pudo guardar." });
+      guardando.current = false;
     }
   };
 
@@ -140,7 +154,7 @@ export function FichaCliente({
   const campo = (k: keyof Borrador) => ({
     value: b[k],
     disabled: !puede,
-    onChange: (ev: { target: { value: string } }) => { setB((x) => ({ ...x, [k]: ev.target.value })); setEstado({ t: "quieto" }); },
+    onChange: (ev: { target: { value: string } }) => { guardando.current = false; setB((x) => ({ ...x, [k]: ev.target.value })); setEstado({ t: "quieto" }); },
   });
 
   return (
