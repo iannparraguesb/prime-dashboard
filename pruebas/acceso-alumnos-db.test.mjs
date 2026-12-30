@@ -197,6 +197,8 @@ test('un codigo sin usar no tiene a quien quitarle acceso, y una cuenta del equi
     await rechaza(q, `select public.quitar_acceso_alumno('${INV.pendiente}')`, /sin_cuenta/);
     await rechaza(q, `select public.quitar_acceso_alumno('00000000-0000-4000-8000-000000000000')`, /sin_cuenta/);
     await rechaza(q, `select public.quitar_acceso_alumno('${INV.leo}')`, /cuenta_del_equipo/);
+    // Devolver tampoco: desbloquearia en Auth a alguien del equipo.
+    await rechaza(q, `select public.devolver_acceso_alumno('${INV.leo}')`, /cuenta_del_equipo/);
   });
 });
 
