@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Session } from "@supabase/auth-js";
 import { supabase, faltaConfig } from "../lib/supabase";
+import { fijarUsuario } from "../lib/cache";
 
 export interface EstadoSesion {
   sesion: Session | null;
@@ -25,15 +26,17 @@ export function useSesion(): EstadoSesion {
       return;
     }
     let vivo = true;
+    // Antes de pintar con la sesion nueva: si cambio el usuario, lo guardado se borra.
+    const poner = (s: Session | null) => { fijarUsuario(s?.user.id ?? null); setSesion(s); };
     supabase.auth.getSession().then(({ data }) => {
       if (!vivo) return;
-      setSesion(data.session ?? null);
+      poner(data.session ?? null);
       setCargando(false);
     }).catch(() => {
-      if (vivo) {setError("No se pudo recuperar la sesión. Vuelve a entrar.");setSesion(null);setCargando(false);}
+      if (vivo) {setError("No se pudo recuperar la sesión. Vuelve a entrar.");poner(null);setCargando(false);}
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => {
-      if (vivo) setSesion(s ?? null);
+      if (vivo) poner(s ?? null);
     });
     return () => {
       vivo = false;
@@ -64,6 +67,7 @@ export function useSesion(): EstadoSesion {
   };
 
   const salir = async () => {
+    fijarUsuario(null);
     setSesion(null);
     try { await supabase?.auth.signOut({ scope: "local" }); } catch { setError("No se pudo cerrar la sesión remota."); }
   };

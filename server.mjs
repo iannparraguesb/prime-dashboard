@@ -1584,6 +1584,9 @@ async function atender(req, res) {
     if (user.tipo === "alumno" && !d.error) await estadoDelAlumno(d, algunaPieza, user);
     if (seccion === "negocio") return json(res, d);
     if (!d.error && seccion !== "completo") {
+      // Ninguna pantalla las lee y sus consultas solo corren en "completo": mandarlas
+      // a medias seria un numero falso.
+      delete d.por_pilar; delete d.base_por_formato;
       if (seccion === "resumen") {
         // Detalle completo solo de los ultimos 90 dias (mejores publicaciones);
         // del resto, lo justo para comparar contra el periodo anterior.
@@ -1602,7 +1605,7 @@ async function atender(req, res) {
         d.historias.filas = d.historias.filas.filter(h => (h.hora ?? "") >= corteHist)
           .map(h => ({ id: h.id, hora: h.hora, alcance: h.alcance, respuestas: h.respuestas }));
         d.mesa.propuestas = d.mesa.propuestas.slice(0,1);
-        delete d.por_pilar; delete d.correlaciones;
+        delete d.correlaciones;
       }
       // Evita enviar catálogos que esta pantalla no presenta.
       if (seccion !== "calendario" && seccion !== "resumen") delete d.calendario;
@@ -1693,10 +1696,10 @@ async function catalogo(params, jwt, cuentaId) {
   if (params.get('solidas') === 'true') q.set('apto_ranking', 'is.true');
   if (buscar) q.set('primera_linea', `ilike.*${buscar.replace(/[%*_,()\\]/g, ' ')}*`);
   const size = 24;
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/v_pieza_ranking?${q}`, {
+  const r = await fase("consultas", fetch(`${SUPABASE_URL}/rest/v1/v_pieza_ranking?${q}`, {
     headers: { apikey: SUPABASE_ANON_KEY, authorization: `Bearer ${jwt}`, prefer: 'count=exact', range: `${(pagina-1)*size}-${pagina*size-1}` },
     signal: AbortSignal.timeout(12000),
-  });
+  }));
   if (r.status === 416) return { filas: [], total: 0, pagina, paginas: 1 };
   if (!r.ok) throw new HttpError(502, 'No pudimos cargar las publicaciones.');
   const rows = await r.json();

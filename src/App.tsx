@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useApi } from "./hooks/useApi";
 import { useYo } from "./hooks/useYo";
+import { useFrescura } from "./hooks/useFrescura";
+import { claveDe, visitar } from "./lib/cache";
 import { useTema } from "./hooks/useTema";
 import { ConectarInstagram, RegresoInstagram } from "./views/Instagram";
 import { useSesion } from "./hooks/useSesion";
@@ -8,17 +10,25 @@ import { Login } from "./components/Login";
 import { BarraSuperior } from "./components/BarraSuperior";
 import { Vista, EsqueletoGrilla } from "./components/states";
 import { Icono, type NombreIcono } from "./components/icons";
-const Resumen = lazy(() => import("./views/Resumen").then(m => ({ default: m.Resumen })));
-const Piezas = lazy(() => import("./views/Piezas").then(m => ({ default: m.Piezas })));
-const Calendario = lazy(() => import("./views/Calendario").then(m => ({ default: m.Calendario })));
-const PalabraClave = lazy(() => import("./views/PalabraClave").then(m => ({ default: m.PalabraClave })));
-const Historias = lazy(() => import("./views/Historias").then(m => ({ default: m.Historias })));
-const Competencia = lazy(() => import("./views/Competencia").then(m => ({ default: m.Competencia })));
-const Audiencia = lazy(() => import("./views/Audiencia").then(m => ({ default: m.Audiencia })));
-const Anuncios = lazy(() => import("./views/Anuncios").then(m => ({ default: m.Anuncios })));
-const Negocio = lazy(() => import("./views/Negocio").then(m => ({ default: m.Negocio })));
-const Alumnos = lazy(() => import("./views/Alumnos").then(m => ({ default: m.Alumnos })));
-const Mesa = lazy(() => import("./views/Mesa").then(m => ({ default: m.Mesa })));
+// El codigo de cada vista se puede adelantar (precargarVista) sin esperar a que se monte.
+const VISTAS = {
+  resumen: () => import("./views/Resumen"), piezas: () => import("./views/Piezas"), calendario: () => import("./views/Calendario"),
+  "palabra-clave": () => import("./views/PalabraClave"), historias: () => import("./views/Historias"), competencia: () => import("./views/Competencia"),
+  audiencia: () => import("./views/Audiencia"), anuncios: () => import("./views/Anuncios"), negocio: () => import("./views/Negocio"),
+  alumnos: () => import("./views/Alumnos"), mesa: () => import("./views/Mesa"),
+};
+const Resumen = lazy(() => VISTAS.resumen().then(m => ({ default: m.Resumen })));
+const Piezas = lazy(() => VISTAS.piezas().then(m => ({ default: m.Piezas })));
+const Calendario = lazy(() => VISTAS.calendario().then(m => ({ default: m.Calendario })));
+const PalabraClave = lazy(() => VISTAS["palabra-clave"]().then(m => ({ default: m.PalabraClave })));
+const Historias = lazy(() => VISTAS.historias().then(m => ({ default: m.Historias })));
+const Competencia = lazy(() => VISTAS.competencia().then(m => ({ default: m.Competencia })));
+const Audiencia = lazy(() => VISTAS.audiencia().then(m => ({ default: m.Audiencia })));
+const Anuncios = lazy(() => VISTAS.anuncios().then(m => ({ default: m.Anuncios })));
+const Negocio = lazy(() => VISTAS.negocio().then(m => ({ default: m.Negocio })));
+const Alumnos = lazy(() => VISTAS.alumnos().then(m => ({ default: m.Alumnos })));
+const Mesa = lazy(() => VISTAS.mesa().then(m => ({ default: m.Mesa })));
+const precargarVista = (id: string) => { if (id in VISTAS) void VISTAS[id as keyof typeof VISTAS]().catch(() => { /* la vuelve a pedir al montarse */ }); };
 import type { Analisis, Rol } from "./tipos";
 import { puedeSalir } from "./lib/salida";
 
@@ -78,6 +88,19 @@ export default function App() {
     window.addEventListener('hashchange',navegar);return ()=>window.removeEventListener('hashchange',navegar);
   }, []);
   const { yo, error: errorYo, recargar: recargarYo } = useYo(jwt);
+  // Arranque sin cascada: con la sesion en la mano, el codigo y los datos de la seccion
+  // pedida salen junto con /api/yo, no despues. El servidor valida permisos igual, y nada
+  // se pinta hasta saber quien es. Solo una vez por usuario: despues manda useApi.
+  const usuario = s.sesion?.user.id ?? null;
+  const adelantado = useRef<string | null>(null);
+  useEffect(() => {
+    if (!jwt || !usuario || adelantado.current === usuario) return;
+    adelantado.current = usuario;
+    const id = seccionActual.current;
+    precargarVista(id);
+    const rutas = [...(DEL_ALUMNO.includes(id) && id !== "instagram" ? [`/api/analisis?seccion=${id}`] : []), "/api/cabecera"];
+    for (const ruta of rutas) visitar(claveDe(jwt, ruta), ruta, jwt);
+  }, [jwt, usuario]);
   const esAlumno = yo?.tipo === "alumno";
   const conectado = !!yo?.instagram && ["activa", "vencida", "error"].includes(yo.instagram.estado);
   // Invitar alumnos es solo de admin: el resto del equipo ni ve la entrada.
@@ -89,6 +112,22 @@ export default function App() {
   // Estas vistas no leen /api/analisis: cada una trae lo suyo.
   const sinAnalisis = vista === "instagram" || vista === "alumnos";
   const estado = useApi<Analisis>(`/api/analisis?seccion=${vista}`, yo && !sinAnalisis ? jwt : null);
+  // Ventas del Dashboard (admin): no espera a que se dibuje el Dashboard para pedirse.
+  const conVentas = yo?.rol === "admin" && vista === "resumen";
+  useEffect(() => {
+    if (!jwt || !conVentas) return;
+    const ruta = "/api/analisis?seccion=negocio";
+    visitar(claveDe(jwt, ruta), ruta, jwt);
+  }, [jwt, conVentas]);
+  useFrescura(jwt, !!yo && (!esAlumno || conectado));
+  // Con la primera pantalla lista, se baja el codigo de las otras: cambiar de pestaña no espera.
+  const lista = !!yo && !estado.cargando;
+  useEffect(() => {
+    if (!lista) return;
+    const t = window.setTimeout(() => { for (const x of SECCIONES) if (permitida(x.id)) precargarVista(x.id); }, 1500);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lista, yo?.tipo, yo?.rol]);
   const elegir = (id: Seccion, yaConfirmado = false) => { if (!yaConfirmado && id !== seccion && !puedeSalir()) return; setSeccion(id); window.history.replaceState(null,"",`#${id}`); window.scrollTo({ top: 0 }); };
 
   // Puerta de entrada. `cargando` sin sesion es el arranque: preguntarle a
