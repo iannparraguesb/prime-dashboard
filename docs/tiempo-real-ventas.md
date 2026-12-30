@@ -93,7 +93,8 @@ El orden importa: cada paso usa el anterior.
 
 ## Comprobar que sigue funcionando
 
-- **Panel:** "Ventas actualizadas hace…" no debería pasar de 15 minutos entre las 9:00 y las 23:00.
+- **Panel:** en Ventas, la línea de cada fuente ("Sheet del setter", "GoHighLevel") no debería pasar de 15 minutos entre
+  las 9:00 y las 23:00. Si una se atrasa más de 2 horas en ese horario, el panel la marca como atrasada.
 - **GitHub → Actions:** "Ventas · solo panel" (avisos y reloj) y "Ventas · panel y vigía" (minutos 5 y 35). Una corrida
   "cancelled" es normal: esperaba su turno y llegó otra más nueva que lee lo mismo.
 - **Reloj**, en el editor SQL de Supabase (204 = aceptado, 401 = token vencido, 422 = el workflow no está en `main`):

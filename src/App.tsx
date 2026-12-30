@@ -46,7 +46,7 @@ const SECCIONES: { id: Seccion; texto: string; icono: NombreIcono; pregunta: str
   { id: "competencia", texto: "Espía", icono: "competencia", pregunta: "Lo que publica tu competencia y qué le funciona." },
   { id: "palabra-clave", texto: "Palabra clave", icono: "etiqueta", pregunta: "Qué pasa cuando pides comentar una palabra." },
   { id: "instagram", texto: "Mi Instagram", icono: "imagen", pregunta: "Tu cuenta conectada y qué datos vemos." },
-  { id: "alumnos", texto: "Alumnos", icono: "perfil", pregunta: "Quién puede crear su cuenta en el panel." },
+  { id: "alumnos", texto: "Alumnos", icono: "perfil", pregunta: "Invita alumnos, revisa su conexión y quita o devuelve su acceso." },
 ];
 
 /** Menu como el de Moka: una lista plana con lo de todos los dias; abajo, las
@@ -103,14 +103,15 @@ export default function App() {
   }, [jwt, usuario]);
   const esAlumno = yo?.tipo === "alumno";
   const conectado = !!yo?.instagram && ["activa", "vencida", "error"].includes(yo.instagram.estado);
-  // Invitar alumnos es solo de admin: el resto del equipo ni ve la entrada.
-  const permitida = (id: Seccion) => (esAlumno ? DEL_ALUMNO.includes(id) : id !== "instagram" && (id !== "alumnos" || yo?.rol === "admin"));
+  // Alumnos y Ventas son solo de admin: el resto del equipo ni ve la entrada. El servidor
+  // responde 403 a Ventas para otro rol, y mostrarla terminaba en un error con "Reintentar".
+  const permitida = (id: Seccion) => (esAlumno ? DEL_ALUMNO.includes(id) : id !== "instagram" && ((id !== "alumnos" && id !== "negocio") || yo?.rol === "admin"));
   // Un alumno sin Instagram conectado no tiene datos que mostrar: va directo a conectar.
   const vista: Seccion = esAlumno
     ? (!conectado ? "instagram" : permitida(seccion) ? seccion : "resumen")
     : permitida(seccion) ? seccion : "resumen";
   // Estas vistas no leen /api/analisis: cada una trae lo suyo.
-  const sinAnalisis = vista === "instagram" || vista === "alumnos";
+  const sinAnalisis = vista === "instagram" || vista === "alumnos" || vista === "mesa";
   const estado = useApi<Analisis>(`/api/analisis?seccion=${vista}`, yo && !sinAnalisis ? jwt : null);
   // Ventas del Dashboard (admin): no espera a que se dibuje el Dashboard para pedirse.
   const conVentas = yo?.rol === "admin" && vista === "resumen";
@@ -120,6 +121,11 @@ export default function App() {
     visitar(claveDe(jwt, ruta), ruta, jwt);
   }, [jwt, conVentas]);
   useFrescura(jwt, !!yo && (!esAlumno || conectado));
+  // En celular el menu es una tira que se desplaza de lado: al cambiar de vista (tambien con
+  // "Atras" o con el punto de vista) la seccion activa tiene que quedar a la vista.
+  useEffect(() => {
+    document.querySelector('nav.lateral button[aria-current="true"]')?.scrollIntoView({ inline: "center", block: "nearest" });
+  }, [vista]);
   // Con la primera pantalla lista, se baja el codigo de las otras: cambiar de pestaña no espera.
   const lista = !!yo && !estado.cargando;
   useEffect(() => {
@@ -250,6 +256,8 @@ export default function App() {
         ) : null}
         {vista === "instagram" ? <ConectarInstagram yo={yo} jwt={jwt} recargar={recargarYo} /> : vista === "alumnos" ? (
           <Suspense fallback={<EsqueletoGrilla />}><Alumnos jwt={jwt} /></Suspense>
+        ) : vista === "mesa" ? (
+          <Suspense fallback={<EsqueletoGrilla />}><Mesa key={s.sesion?.user.id} jwt={jwt} /></Suspense>
         ) : (
         <Suspense fallback={<EsqueletoGrilla />}><Vista estado={estado} esqueleto={vista === "piezas" ? <EsqueletoGrilla /> : undefined}>
           {(d) => {
@@ -272,8 +280,6 @@ export default function App() {
                 return <Anuncios d={d} />;
               case "negocio":
                 return <Negocio key={s.sesion?.user.id} d={d} jwt={jwt} recargar={estado.recargar} />;
-              case "mesa":
-                return <Mesa key={s.sesion?.user.id} d={d} jwt={jwt} />;
             }
           }}
         </Vista></Suspense>

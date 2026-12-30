@@ -1084,12 +1084,12 @@ async function construirNegocio(jwt, deCuenta) {
   metasPedidas.catch(() => {});
   // Ficha de clientes (0019). Sin la migracion, el pipeline se ve igual pero
   // la ficha avisa que todavia no puede guardar.
-  const [fichas, notas] = await Promise.all([
+  // Vigia del calendario (0023). Sin la migracion, el panel no muestra la seccion.
+  const [fichas, notas, citas] = await Promise.all([
     traer("cliente_ficha", "select=clave,nombre,plan,fecha_cierre,forma_pago,cuotas,pagado_usd,proximo_paso,proximo_fecha,actualizado_en", jwt).catch(sinTabla),
     traer("cliente_nota", "select=id,clave,tipo,texto,autor,creado_en", jwt).catch(sinTabla),
+    traer("negocio_cita", "select=id,inicio,nombre,calendario,estado,motivo,revisada_en", jwt).catch(sinTabla),
   ]);
-  // Vigia del calendario (0023). Sin la migracion, el panel no muestra la seccion.
-  const citas = await traer("negocio_cita", "select=id,inicio,nombre,calendario,estado,motivo,revisada_en", jwt).catch(sinTabla);
   // Solo las piezas cuyo link anoto el setter en una venta: el catalogo entero
   // son miles de filas. El like es un prefiltro; el cruce exacto lo hace
   // atribuirVentas comparando la clave completa.

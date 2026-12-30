@@ -6,11 +6,10 @@ import {
   COLUMNAS, FORMATOS, NOMBRE_FORMATO_IDEA, enviarIdea, guardarSugerencia, origenTexto,
   type EstadoIdea, type FormatoIdea, type Idea, type Sugerencia,
 } from "../lib/ideas";
-import type { Analisis } from "../tipos";
 
 type Vista = "sugerencias" | "banco";
 
-export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
+export function Mesa({ jwt }: { jwt: string | null }) {
   const [vista, setVista] = useState<Vista>("sugerencias");
   const [formato, setFormato] = useState<FormatoIdea | null>(null);
   const [ideas, setIdeas] = useState<Idea[] | null>(null);
