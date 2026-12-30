@@ -8,6 +8,7 @@ Uso:
     python3 tools/vigia_llamadas.py --citas      # actualiza las citas del panel, sin tocar GHL
     python3 tools/vigia_llamadas.py --aplicar    # escribe en GHL y Supabase
     python3 tools/vigia_llamadas.py --verificar  # relee todo y falla si algo no quedó conectado
+    python3 tools/vigia_llamadas.py --turno      # le dice a sync-ventas.yml si en esta corrida toca --aplicar
 
 Cómo decide, para cada cita de los calendarios activos:
     1. Busca la llamada en el sheet del setter. La cita da el día y el contacto
@@ -42,6 +43,9 @@ ESPERA = dt.timedelta(minutes=60)      # cuánto se espera después del fin de l
 ATRAS = dt.timedelta(days=45)          # citas que se siguen revisando
 ADELANTE = dt.timedelta(days=30)       # para saber si alguien reagendó
 TAREA_HASTA = dt.timedelta(days=7)     # más vieja que esto, va al panel pero no genera tarea
+CADA = dt.timedelta(minutes=30)        # el ritmo del reloj: pasado esto sin vigía, lo hace la corrida que esté
+# La hora del último vigía. Va en `config` porque `negocio_carga` solo acepta sus cuatro fuentes.
+ULTIMO = "vigia_ultimo"
 MARCA = "[vigia:{}]"                   # identifica la tarea de cada cita: evita duplicarla
 
 
@@ -196,8 +200,13 @@ def traer_citas(ahora):
         q = urllib.parse.urlencode({"locationId": loc, "calendarId": cal["id"],
                                     "startTime": int((ahora - ATRAS).timestamp() * 1000),
                                     "endTime": int((ahora + ADELANTE).timestamp() * 1000)})
-        eventos = fx.http_json(f"{fx.GHL_BASE}/calendars/events?{q}", h).get("events", [])
+        eventos = fx.http_json(f"{fx.GHL_BASE}/calendars/events?{q}", h).get("events")
+        if eventos is None:
+            raise fx.RespuestaIncompleta("Un calendario de GHL respondió sin sus citas")
         citas += [leer_cita(e, cal["name"]) for e in eventos if e.get("contactId")]
+    # 75 días sin una sola cita es una falla de GHL. Creerle borraría las citas del panel.
+    if not citas:
+        raise fx.RespuestaIncompleta("GHL no devolvió citas")
     return citas
 
 
@@ -292,9 +301,39 @@ def publicar(lineas):
             f.write("\n".join(f"- {x.strip()}" for x in lineas) + "\n")
 
 
+def toca_vigia(pedido, ahora):
+    """Decide por estado, no por quién disparó la corrida: GitHub guarda una sola en espera, y un
+    aviso puede reemplazar a la del reloj. La siguiente nota el atraso y hace el trabajo."""
+    if pedido:
+        return True
+    try:
+        marca = fa.leer("config", f"select=valor&clave=eq.{ULTIMO}", "clave")
+        return not marca or ahora.timestamp() - float(marca[0]["valor"]) > CADA.total_seconds()
+    except (RuntimeError, OSError, ValueError) as e:
+        print(f"  ! No se pudo leer cuándo corrió el vigía ({type(e).__name__}): espera al reloj.", file=sys.stderr)
+        return False
+
+
+def marcar_vigia(ahora):
+    fa.rest("POST", "config", [{"clave": ULTIMO, "valor": int(ahora.timestamp()),
+                                "nota": "Última corrida del vigía de llamadas (segundos desde 1970). La escribe vigia_llamadas.py."}],
+            "resolution=merge-duplicates,return=minimal")
+
+
+def turno():
+    pedido = os.environ.get("VIGIA") == "true"
+    toca = toca_vigia(pedido, dt.datetime.now(CHILE))
+    fx.salida_de_paso("vigia", "true" if toca else "false")
+    if toca and not pedido:
+        publicar([f"El vigía lleva más de {CADA.seconds // 60} minutos sin correr: lo hace esta corrida."])
+    return 0
+
+
 def vigilar(aplicar):
     ahora = dt.datetime.now(CHILE)
     filas, pipe, _, _, _, decisiones = traer_todo(ahora)
+    if aplicar:
+        fx.salida_de_paso("ghl", "ok")  # sin esto, el paso siguiente no escribe en GHL
     cambios = [r for r in decisiones if r["cambio"]]
     recientes = [r for r in decisiones if r["cita"]["contacto"] and ahora - r["cita"]["fin"] <= TAREA_HASTA and r["cita"]["inicio"] <= ahora]
     pendientes = [r for r in recientes if r["estado"] == "sin_resultado"]
@@ -337,10 +376,10 @@ def vigilar(aplicar):
         if r["estado"] in ("con_resultado", "reagendada", "cancelada"):
             cerradas += bool(intentar(cerrar_tarea, r["cita"]))
     guardar_panel(decisiones, ahora)
-    if os.environ.get("GITHUB_OUTPUT"):
-        # El paso siguiente espera al buscador de GHL solo si aquí se creó algo.
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"creadas={nuevas}\n")
+    # Con errores también: si una cita falla siempre, el vigía correría en cada aviso.
+    intentar(marcar_vigia, ahora)
+    # El paso siguiente espera al buscador de GHL solo si aquí se creó algo.
+    fx.salida_de_paso("creadas", nuevas)
     lineas.append(f"GHL: {hechos} oportunidades actualizadas · {creadas} tareas creadas · {cerradas} tareas cerradas · {errores} errores")
     publicar(lineas)
     return 1 if errores else 0
@@ -348,7 +387,7 @@ def vigilar(aplicar):
 
 def actualizar_citas():
     """Lo que corre con cada aviso del sheet o de GHL: el panel queda al día y GHL no se toca.
-    Mover etapas espera al reloj, para no llevar a GHL un resultado que todavía se está escribiendo."""
+    Mover etapas espera al vigía, para no llevar a GHL un resultado que todavía se está escribiendo."""
     ahora = dt.datetime.now(CHILE)
     *_, decisiones = traer_todo(ahora)
     guardar_panel(decisiones, ahora)
@@ -375,7 +414,10 @@ def verificar():
     atascadas = [r for r in decisiones if r["cambio"]]
     if atascadas:
         fallas.append(f"{len(atascadas)} llamadas con resultado que no llegó a GHL")
-    panel = fa.leer("negocio_llamada", "select=id,resultado,monto_usd")
+    panel = fa.leer("negocio_llamada", "select=id,prospecto,resultado,monto_usd")
+    if fx.FILAS_ILEGIBLES:  # las que se conservaron por una fila ilegible sobran a propósito
+        vigentes = {f["id"] for f in fa.filas_setter(filas)}
+        panel = [x for x in panel if x["id"] in vigentes or not fa.puede_ser_ilegible(x)]
     ventas = lambda xs, k: (sum(x["resultado"] == "Cerró" for x in xs),  # noqa: E731
                             round(sum(float(x[k] or 0) for x in xs if x["resultado"] == "Cerró"), 2))
     if len(panel) != len(filas) or ventas(panel, "monto_usd") != ventas(filas, "monto"):
@@ -397,7 +439,10 @@ def main():
     modo.add_argument("--aplicar", action="store_true", help="escribe en GHL y Supabase; sin esto solo muestra el plan")
     modo.add_argument("--citas", action="store_true", help="actualiza las citas del panel sin escribir en GHL")
     modo.add_argument("--verificar", action="store_true", help="relee sheet, GHL y panel, y falla si no calzan")
+    modo.add_argument("--turno", action="store_true", help="informa al workflow si en esta corrida toca el vigía")
     a = ap.parse_args()
+    if a.turno:
+        return turno()
     if a.citas:
         return actualizar_citas()
     return verificar() if a.verificar else vigilar(a.aplicar)

@@ -8,9 +8,10 @@ import vm from "node:vm";
 const CODIGO = await readFile(new URL("../ingesta/apps-script/aviso_panel.gs", import.meta.url), "utf8");
 const GID = 1202835348;
 
-/** `durante`: ediciones que ocurren mientras otra ejecución duerme, como [ms, función]. */
-function google({ durante = [], alEnviar = null, estados = [202], props = { HOOK_VENTAS_SECRET: "secreto" } } = {}) {
-  let ahora = 1_000_000;
+/** `durante`: ediciones que ocurren mientras otra ejecución duerme, como [ms, función].
+ *  `candadoCaido`: los intentos de tomar el candado que vencen, contados desde 1. */
+function google({ durante = [], alEnviar = null, estados = [202], cabeceras = {}, candadoCaido = [], props = { HOOK_VENTAS_SECRET: "secreto" } } = {}) {
+  let ahora = 1_000_000, candados = 0;
   const avisos = [], triggers = [], pendientes = durante.map(([ms, f]) => [ahora + ms, f]).sort((a, b) => a[0] - b[0]);
   const g = {
     avisos, triggers, props, inicio: ahora, get ahora() { return ahora; },
@@ -27,7 +28,8 @@ function google({ durante = [], alEnviar = null, estados = [202], props = { HOOK
     Date: { now: () => ahora },
     PropertiesService: { getScriptProperties: () => ({
       getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    LockService: { getScriptLock: () => ({
+      waitLock() { if (candadoCaido.includes(++candados)) throw new Error("Lock timeout"); }, releaseLock() {} }) },
     Utilities: { sleep(ms) {
       const fin = ahora + ms;
       while (pendientes.length && pendientes[0][0] <= fin) { const [t, f] = pendientes.shift(); ahora = Math.max(ahora, t); f(g); }
@@ -38,7 +40,7 @@ function google({ durante = [], alEnviar = null, estados = [202], props = { HOOK
       if (alEnviar && avisos.length === 1) alEnviar(g);
       const e = estados[Math.min(avisos.length - 1, estados.length - 1)];
       if (e === "caido") throw new Error("DNS error");
-      return { getResponseCode: () => e };
+      return { getResponseCode: () => e, getHeaders: () => cabeceras };
     } },
     SpreadsheetApp: { getActive: () => ({}) },
     ScriptApp: { getProjectTriggers: () => [...triggers], newTrigger: nuevo, deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1) },
@@ -106,6 +108,38 @@ test("reintenta si el panel está ocupado o caído, y con el secreto malo falla 
   const caido = google({ estados: [503] });
   assert.throws(() => caido.editar(), /respondió 503/);
   assert.equal(caido.avisos.length, 3);
+});
+
+test("si el candado falla mientras espera, avisa igual y no deja mudo al sheet", () => {
+  const g = google({ candadoCaido: [2] });  // el 1 es el de la edición; el 2, el de quien espera
+  g.editar();
+  assert.equal(g.avisos.length, 1);
+  assert.equal(g.props.ESPERANDO, undefined);
+  g.editar();
+  assert.equal(g.avisos.length, 2, "la edición siguiente también avisa");
+});
+
+test("tras un 429 espera lo que pide el panel, no 10 segundos", () => {
+  const pausas = (opciones) => {
+    const g = google(opciones);
+    try { g.editar(); } catch { /* agotó los intentos */ }
+    return g.avisos.slice(1).map((a, i) => a.t - g.avisos[i].t);
+  };
+  assert.deepEqual(pausas({ estados: [429, 202], cabeceras: { "Retry-After": "42" } }), [42000]);
+  assert.deepEqual(pausas({ estados: [429, 202], cabeceras: { "retry-after": "42" } }), [42000]);
+  for (const cabeceras of [{}, { "retry-after": "Wed, 30 Dec 2026 10:00:00 GMT" }, { "retry-after": "0" }]) {
+    assert.deepEqual(pausas({ estados: [429, 202], cabeceras }), [60000]);
+  }
+  // Otro error sigue con la espera corta, y un 429 anterior no la alarga.
+  assert.deepEqual(pausas({ estados: [429, 503, 202], cabeceras: { "retry-after": "60" } }), [60000, 15000]);
+});
+
+test("con el panel ocupado y ediciones sin parar, no pasa de los 6 minutos de Apps Script", () => {
+  const veces = Array.from({ length: 30 }, (_, i) => (i + 1) * 3000);
+  const g = google({ estados: [429], cabeceras: { "retry-after": "3600" }, durante: veces.slice(0, 15).map((ms) => [ms, (x) => { x.props.ULTIMA_EDICION = String(x.ahora); }]) });
+  assert.throws(() => g.editar(), /respondió 429/);
+  assert.equal(g.avisos.length, 3);
+  assert.ok(g.ahora - g.inicio < 5 * 60_000, `duró ${(g.ahora - g.inicio) / 1000} s`);
 });
 
 test("instalar dos veces no duplica triggers, y exige el secreto", () => {

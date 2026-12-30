@@ -1,6 +1,9 @@
 -- Reloj de las sincronizaciones. NO es una migración: se corre a mano en el editor SQL
--- de Supabase, porque necesita un token que no puede estar en git. Se puede volver a
--- correr entero las veces que haga falta (por ejemplo, para renovar el token).
+-- de Supabase, porque necesita un token guardado en Vault. Se puede volver a correr entero
+-- las veces que haga falta. Para renovar el token no hace falta: se cambia en Vault.
+--
+-- El token NO se escribe aquí ni en el editor SQL. Este archivo crea un esquema y una función,
+-- y Postgres anota en su log el texto completo de lo que trae DDL: el token quedaría ahí.
 --
 -- Por qué existe: el `schedule` de GitHub Actions no es confiable (NCE-081). El workflow
 -- "cada hora" corre cada 4 a 9 horas, y el diario de las 06:40 llega entre 6 y 11 horas
@@ -13,24 +16,26 @@
 -- Paso 1. En GitHub: Settings → Developer settings → Fine-grained tokens → nuevo
 --         token solo para iannparraguesb/prime-dashboard, con "Actions: Read and write".
 --         Anota cuándo vence: ese día el reloj deja de funcionar sin avisar.
--- Paso 2. Reemplaza PEGA_AQUI_EL_TOKEN y corre todo este archivo en Supabase.
+-- Paso 2. En Supabase: Integrations → Vault → Secrets → Add new secret. Nombre: gh_vigia_token.
+--         Valor: el token. Si ya existe, edítalo y cambia el valor.
+-- Paso 3. Corre todo este archivo, tal como está, en el editor SQL de Supabase.
+--
+-- Si alguna vez corriste una versión anterior de este archivo con el token pegado, crea un token
+-- nuevo, ponlo en Vault y borra el viejo en GitHub: el viejo quedó escrito en el log de la base.
 
 create extension if not exists pg_cron;
 create extension if not exists pg_net;
 
 do $$
 declare
-  v_token text := 'PEGA_AQUI_EL_TOKEN';
-  v_id uuid;
+  v_token text := (select decrypted_secret from vault.decrypted_secrets where name = 'gh_vigia_token');
 begin
-  if v_token !~ '^github_pat_' then
-    raise exception 'Falta pegar el token de GitHub (empieza con github_pat_).';
+  if v_token is null then
+    raise exception 'Falta el secreto gh_vigia_token en Vault. Créalo en Integrations → Vault y vuelve a correr este archivo.';
   end if;
-  select id into v_id from vault.secrets where name = 'gh_vigia_token';
-  if v_id is null then
-    perform vault.create_secret(v_token, 'gh_vigia_token', 'Dispara los workflows de sincronización');
-  else
-    perform vault.update_secret(v_id, v_token);
+  -- El mensaje no muestra el valor: los errores también quedan en el log.
+  if v_token !~ '^github_pat_[A-Za-z0-9_]+$' then
+    raise exception 'El secreto gh_vigia_token de Vault no es un token de GitHub: empieza con github_pat_ y no lleva espacios ni saltos de línea.';
   end if;
 end $$;
 

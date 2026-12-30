@@ -13,6 +13,7 @@ const GID_LLAMADAS = 1202835348;   // pestaña "Llamadas" (SHEET_SETTER_GID en i
 const SILENCIO_MS = 8000;          // se avisa cuando pasan 8 s sin ediciones
 const ESPERA_MAXIMA_MS = 45000;    // o a los 45 s, si alguien edita sin parar
 const ESPERA_MUERTA_MS = 90000;    // una espera más vieja que esto se cayó: otra la reemplaza
+const TOPE_PAUSA_MS = 90000;       // tras un 429: dos pausas así caben en los 6 minutos que da Google
 
 /** Crea los triggers. Se puede ejecutar de nuevo: no los duplica. */
 function instalar() {
@@ -71,25 +72,36 @@ function avisarAlTerminar_() {
   let falta = SILENCIO_MS;
   while (falta > 0) {
     Utilities.sleep(falta);
-    falta = conCandado_(() => {
-      const quieto = Date.now() - Number(props.getProperty('ULTIMA_EDICION') || 0);
-      if (quieto < SILENCIO_MS && Date.now() - inicio < ESPERA_MAXIMA_MS) return SILENCIO_MS - quieto;
+    try {
+      falta = conCandado_(() => {
+        const quieto = Date.now() - Number(props.getProperty('ULTIMA_EDICION') || 0);
+        if (quieto < SILENCIO_MS && Date.now() - inicio < ESPERA_MAXIMA_MS) return SILENCIO_MS - quieto;
+        props.deleteProperty('ESPERANDO');
+        return 0;
+      });
+    } catch (err) {
+      // Sin candado igual se avisa. Con la bandera puesta, las ediciones siguientes creerían que
+      // alguien las espera y no avisaría nadie.
       props.deleteProperty('ESPERANDO');
-      return 0;
-    });
+      falta = 0;
+    }
   }
   enviar_();
 }
 
-/** Hasta 3 intentos si el panel no responde o está ocupado. Si no se puede, falla: Google avisa por
- *  correo a quien instaló el script, y el reloj actualiza el panel igual en los minutos siguientes. */
+/** Hasta 3 intentos si el panel no responde o está ocupado. Con un 429 espera lo que pide el panel: su
+ *  cuota es por minuto, y reintentar antes solo gasta los intentos. Si no se puede, falla: Google avisa
+ *  por correo a quien instaló el script, y el reloj actualiza el panel igual en los minutos siguientes. */
 function enviar_() {
   const opciones = { method: 'post', headers: { 'x-hook-secret': secreto_() }, muteHttpExceptions: true, followRedirects: false };
-  let motivo = '';
+  let motivo = '', pausa = 0;
   for (let intento = 1; intento <= 3; intento++) {
-    if (intento > 1) Utilities.sleep(intento * 5000);
+    if (pausa) Utilities.sleep(pausa);
+    pausa = (intento + 1) * 5000;
     try {
-      const estado = UrlFetchApp.fetch(URL_AVISO, opciones).getResponseCode();
+      const respuesta = UrlFetchApp.fetch(URL_AVISO, opciones);
+      const estado = respuesta.getResponseCode();
+      if (estado === 429) pausa = pausaPedida_(respuesta);
       if (estado === 202) return;
       if (estado === 401) throw new Error('SECRETO');
       motivo = 'respondió ' + estado;
@@ -99,6 +111,14 @@ function enviar_() {
     }
   }
   throw new Error('No se pudo avisar al panel: ' + motivo + '. Revisa docs/tiempo-real-ventas.md.');
+}
+
+/** `retry-after` viene en segundos. Google no fija si el nombre llega con mayúsculas. */
+function pausaPedida_(respuesta) {
+  const cabeceras = respuesta.getHeaders();
+  const clave = Object.keys(cabeceras).find((k) => k.toLowerCase() === 'retry-after');
+  const segundos = Number(cabeceras[clave]);
+  return Math.min(segundos > 0 ? segundos * 1000 : 60000, TOPE_PAUSA_MS);
 }
 
 function secreto_() {
