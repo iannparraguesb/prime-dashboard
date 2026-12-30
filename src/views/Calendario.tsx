@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as TeclaReact } from "react";
 import { SinDatosSeccion } from "../components/states";
 import { NOMBRE_FORMATO, num, compacto, NADA } from "../components/ui";
 import { Icono } from "../components/icons";
@@ -90,7 +90,7 @@ export function Calendario({ d }: { d: Analisis }) {
           <h2 className="cal-mes">{MESES[cursor.mes]} {cursor.anio}</h2>
           <button className="btn" onClick={() => mover(1)} aria-label="Mes siguiente"><Icono nombre="arriba" size={14} /></button>
         </div>
-        <div className="chips">
+        <div className="chips" role="group" aria-label="Formato">
           {TIPOS.map((t) => (
             <button key={t.valor} className="chip" aria-pressed={filtro === t.valor} onClick={() => setFiltro(t.valor)}>
               {t.texto}
@@ -121,12 +121,12 @@ export function Calendario({ d }: { d: Analisis }) {
               <div key={i} className="cal-celda" data-hoy={fecha === hoy || undefined}>
                 <div className="cal-celda-top">
                   <span className="cal-num">{dia}</span>
-                  {hist ? <span className="cal-historias" title={`${hist} ${hist === 1 ? "historia" : "historias"}`}>{hist}</span> : null}
+                  {hist ? <span className="cal-historias" title={`${hist} ${hist === 1 ? "historia" : "historias"}`}>{hist}<span className="sr-only">{hist === 1 ? " historia" : " historias"}</span></span> : null}
                 </div>
                 {piezas.length ? (
                   <div className="cal-piezas" data-n={Math.min(piezas.length, 2)}>
                     {piezas.slice(0, 2).map((p, k) => (
-                      <button key={p.id} className="cal-pieza" onClick={() => setAbierta(p)} aria-label={`Ver publicación del ${dia}`}>
+                      <button key={p.id} className="cal-pieza" onClick={() => setAbierta(p)} aria-label={`Publicación del ${dia}: ${p.primera_linea || "sin texto"}`}>
                         {p.thumb ? <img src={p.thumb} alt="" loading="lazy" /> : <span className="cal-sin-img" />}
                         {p.formato === "REEL" ? <span className="cal-icono-reel"><Icono nombre="vista" size={11} /></span> : null}
                         {k === 1 && piezas.length > 2 ? <span className="cal-mas">+{piezas.length - 2}</span> : null}
@@ -155,19 +155,35 @@ function Detalle({ p, cerrar }: { p: FilaCalendario; cerrar: () => void }) {
   const fecha = new Date(`${p.fecha}T12:00:00`).toLocaleDateString("es-CL", { weekday: "long", day: "numeric", month: "long" });
   const mets: [string, number | null | undefined][] = [
     ["Alcance", p.alcance],
-    ["Reproducciones", p.vistas],
+    ["Vistas", p.vistas],
     ["Guardados", p.guardados],
     ["Me gusta", p.likes],
     ["Comentarios", p.comentarios],
     ["Compartidos", p.compartidos],
   ];
+  // El foco entra a la ventana, Tab no se escapa y al cerrar vuelve a la
+  // miniatura que la abrio (Escape la cierra desde Calendario).
+  const caja = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previo = document.activeElement as HTMLElement | null;
+    caja.current?.querySelector<HTMLElement>("button")?.focus();
+    return () => previo?.focus?.();
+  }, []);
+  const atrapar = (e: TeclaReact) => {
+    if (e.key !== "Tab" || !caja.current) return;
+    const focos = [...caja.current.querySelectorAll<HTMLElement>("button, a[href]")];
+    const primero = focos[0];
+    const ultimo = focos[focos.length - 1];
+    if (e.shiftKey && document.activeElement === primero) { e.preventDefault(); ultimo.focus(); }
+    else if (!e.shiftKey && document.activeElement === ultimo) { e.preventDefault(); primero.focus(); }
+  };
   return (
     <div className="cal-modal-fondo" onClick={cerrar}>
-      <div className="card cal-modal" role="dialog" aria-modal="true" aria-label="Detalle de la publicación" onClick={(e) => e.stopPropagation()}>
-        <button className="btn cal-modal-cerrar" onClick={cerrar} aria-label="Cerrar">✕</button>
+      <div className="card cal-modal" ref={caja} onKeyDown={atrapar} role="dialog" aria-modal="true" aria-label="Detalle de la publicación" onClick={(e) => e.stopPropagation()}>
+        <button className="btn cal-modal-cerrar" onClick={cerrar} aria-label="Cerrar"><Icono nombre="cerrar" size={14} /></button>
         <div className="cal-modal-media">{p.thumb ? <img src={p.thumb} alt="" /> : <span className="cal-sin-img" />}</div>
         <div className="cal-modal-cuerpo">
-          <span className="kpi-lbl">{NOMBRE_FORMATO[p.formato ?? ""] ?? p.formato} · <span style={{ textTransform: "capitalize" }}>{fecha}</span></span>
+          <span className="kpi-lbl">{NOMBRE_FORMATO[p.formato ?? ""] ?? p.formato} · {fecha}</span>
           <p>{p.primera_linea || "Sin texto"}</p>
           <div className="cal-modal-mets">
             {mets.filter(([, v]) => v !== undefined).map(([t, v]) => (

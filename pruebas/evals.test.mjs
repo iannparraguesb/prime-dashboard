@@ -109,6 +109,8 @@ const PLANTADOS = [
   // El mensaje de error de Espia nombra a la cuenta: es para el panel, no para el log.
   ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/ig_competencia.py": 'print(f"  x {etiqueta}: {err[:110]}")\n' }],
   ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/setter_a_ghl.py": 'print(f"  [hecho] {s[\'prospecto\']}: {texto}")\n' }],
+  ["ui-tokens-definidos", { "src/theme.css": LIMPIO["src/theme.css"] + ".boton { color: var(--fondo); }\n" }],
+  ["ui-tokens-definidos", { "src/Caja.tsx": 'export const C = () => <p style={{ color: "var(--texto-9)" }}>x</p>;\n' }],
   ["ui-imagenes-con-alt", { "src/Img.tsx": 'export const I = () => <img src="a.png" />;\n' }],
   // NCE-049: la tabla con dueno sale de las migraciones, tambien por "add column".
   ["consultas-por-cuenta", { "server.mjs": "rest('dashboard_tarea?select=*&archivada=is.false&limit=200', {jwt});\n" }],
@@ -219,4 +221,11 @@ test("secretos-versionados: un enlace a una carpeta sin versionar no tumba el ch
   // seguimiento, pero es una carpeta. Antes, leerlo daba EISDIR y el chequeo "se caia".
   const r = correr({}, { enlaces: { node_modules: "src" } });
   assert.ok(!r.fallan.includes("secretos-versionados"), JSON.stringify(r));
+});
+
+test("ui-tokens-definidos: un valor por defecto o un token puesto en style no falla", () => {
+  const conDefecto = correr({ "src/theme.css": LIMPIO["src/theme.css"] + ".a { color: var(--otro, #111); }\n/* .b { color: var(--viejo); } */\n" });
+  assert.ok(!conDefecto.fallan.includes("ui-tokens-definidos"));
+  const enLinea = correr({ "src/Barra.tsx": 'export const B = () => <i style={{ "--ancho": "10%", width: "var(--ancho)" }} />;\n' });
+  assert.ok(!enLinea.fallan.includes("ui-tokens-definidos"));
 });

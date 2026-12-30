@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Icono } from "./icons";
-import { Badge, compacto, fechaCorta, mult, NOMBRE_FORMATO, pct, Barra, NADA } from "./ui";
+import { Icono, type NombreIcono } from "./icons";
+import { Badge, compacto, fechaCorta, mult, NOMBRE_FORMATO, num, pct } from "./ui";
 import type { Pieza } from "../tipos";
 import type { CriterioOrden } from "./FilterBar";
 
@@ -54,13 +54,26 @@ function destacado(p: Pieza, orden: CriterioOrden): { valor: string; etiqueta: s
   }
 }
 
+/** Icono, numero y nombre. En pantallas angostas el nombre queda solo para el
+ *  lector de pantalla; antes se abreviaba ("comp.", "com.") y no se entendia. */
+function Metrica({ icono, valor, nombre }: { icono: NombreIcono; valor: Pieza["guardados"]; nombre: string }) {
+  return (
+    <span title={nombre}>
+      <Icono nombre={icono} size={12} /> {compacto(valor)} <span className="met-nom">{nombre}</span>
+    </span>
+  );
+}
+
 export function ReelCard({
   pieza,
   orden,
   rango,
+  pocaMuestra = false,
 }: {
   pieza: Pieza;
   orden: CriterioOrden;
+  /** Alcance bajo el piso: se ve igual, pero la tarjeta lo dice. */
+  pocaMuestra?: boolean;
   /** Posicion en el ranking filtrado. Se pinta grande sobre la miniatura: la
    *  posicion se percibe sin leer, y de paso ancla la identidad visual. */
   rango?: number;
@@ -75,13 +88,16 @@ export function ReelCard({
     <article className="pieza" data-podio={podio || undefined}>
       <div className="pieza-img">
         <div className="pieza-esquina" data-lado="izq">
-          <Badge tono={tono}>{mult(m)}</Badge>
-          {pieza.tipo === "REELS" ? <Badge>Reel</Badge> : null}
+          {/* Con poca muestra el multiplicador es ruido: no se destaca. */}
+          {m !== null && !pocaMuestra ? (
+            <Badge tono={tono}>{mult(m)}<span className="sr-only"> veces lo que se guarda normalmente este formato</span></Badge>
+          ) : null}
+          <Badge>{NOMBRE_FORMATO[pieza.formato ?? ""] ?? pieza.formato ?? "Post"}</Badge>
         </div>
         <div className="pieza-esquina" data-lado="der">
           {fechaCorta(pieza.fecha)}
         </div>
-        <Miniatura src={pieza.thumb} alt={pieza.primera_linea || "Publicacion"} />
+        <Miniatura src={pieza.thumb} alt={pieza.primera_linea || "Publicación sin texto"} />
         {rango !== undefined ? (
           <span className="pieza-rango" data-podio={podio || undefined} aria-hidden="true">
             {rango}
@@ -96,34 +112,16 @@ export function ReelCard({
         </div>
 
         <div className="pieza-mets">
-          <span>
-            <Icono nombre="guardado" size={12} /> {compacto(pieza.guardados)} guard.
-          </span>
-          <span>
-            <Icono nombre="compartido" size={12} /> {compacto(pieza.compartidos)} comp.
-          </span>
-          <span>
-            <Icono nombre="like" size={12} /> {compacto(pieza.likes)} likes
-          </span>
-          <span>
-            <Icono nombre="comentario" size={12} /> {compacto(pieza.comentarios)} com.
-          </span>
+          <Metrica icono="guardado" valor={pieza.guardados} nombre={pieza.guardados === 1 ? "guardado" : "guardados"} />
+          <Metrica icono="compartido" valor={pieza.compartidos} nombre={pieza.compartidos === 1 ? "compartido" : "compartidos"} />
+          <Metrica icono="like" valor={pieza.likes} nombre="me gusta" />
+          <Metrica icono="comentario" valor={pieza.comentarios} nombre={pieza.comentarios === 1 ? "comentario" : "comentarios"} />
         </div>
 
-        <Barra
-          partes={[
-            { nombre: "guardados", valor: pieza.guardados ?? 0, color: "var(--prime-gold-bright)" },
-            { nombre: "compartidos", valor: pieza.compartidos ?? 0, color: "var(--prime-amber)" },
-            { nombre: "comentarios", valor: pieza.comentarios ?? 0, color: "var(--prime-bronze)" },
-            { nombre: "likes", valor: pieza.likes ?? 0, color: "var(--linea-fuerte)" },
-          ]}
-        />
-        <div className="pieza-mets" style={{ gridTemplateColumns: "1fr", fontSize: 11 }}>
-          <span>
-            {NOMBRE_FORMATO[pieza.formato ?? ""] ?? pieza.formato ?? NADA} ·{" "}
-            {pieza.alcance === null ? "alcance no medido" : `${compacto(pieza.alcance)} de alcance`}
-          </span>
-        </div>
+        <p className="pieza-nota">
+          {pieza.alcance === null ? "Alcance no medido" : `${compacto(pieza.alcance)} de alcance`}
+          {pocaMuestra ? " · poca muestra para comparar" : ""}
+        </p>
 
         {pieza.primera_linea ? <p className="pieza-txt">{pieza.primera_linea}</p> : null}
 
@@ -136,11 +134,10 @@ export function ReelCard({
         ) : null}
 
         {pieza.metricas_faltantes.length ? (
-          <div className="pieza-mets" style={{ gridTemplateColumns: "1fr", fontSize: 11 }}>
-            <span title={pieza.metricas_faltantes.join(", ")}>
-              <Icono nombre="aviso" size={11} /> {pieza.metricas_faltantes.length} metricas no medidas
-            </span>
-          </div>
+          <p className="pieza-nota" title={pieza.metricas_faltantes.join(", ")}>
+            <Icono nombre="aviso" size={11} /> {num(pieza.metricas_faltantes.length)}{" "}
+            {pieza.metricas_faltantes.length === 1 ? "métrica sin medir" : "métricas sin medir"}
+          </p>
         ) : null}
 
         {pieza.permalink ? (

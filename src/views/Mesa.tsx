@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge } from "../components/ui";
+import { Esqueleto } from "../components/states";
 import { Icono } from "../components/icons";
 import {
   COLUMNAS, FORMATOS, NOMBRE_FORMATO_IDEA, enviarIdea, guardarSugerencia, origenTexto,
@@ -16,7 +17,10 @@ export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
   const [puedeEditar, setPuedeEditar] = useState(false);
   const [sugs, setSugs] = useState<Sugerencia[]>([]);
   const [quedan, setQuedan] = useState(0);
-  const [cargandoSugs, setCargandoSugs] = useState(false);
+  const [cargandoSugs, setCargandoSugs] = useState(true);
+  // Un error de carga no es "ya revisaste todo" ni "nada aquí": se dice y se reintenta (NCE-068).
+  const [errorSugs, setErrorSugs] = useState<string | null>(null);
+  const [errorIdeas, setErrorIdeas] = useState<string | null>(null);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "error"; texto: string } | null>(null);
 
   const auth = useMemo((): Record<string, string> => (jwt ? { authorization: `Bearer ${jwt}` } : {}), [jwt]);
@@ -27,15 +31,16 @@ export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
       const d = await r.json();
       if (!r.ok || d.error) throw new Error(d.error);
       setIdeas(d.filas);
+      setErrorIdeas(null);
       setPuedeEditar(Boolean(d.puede_editar));
     } catch (e) {
-      setAviso({ tipo: "error", texto: e instanceof Error && e.message ? e.message : "No se pudo cargar el banco." });
-      setIdeas([]);
+      setErrorIdeas(e instanceof Error && e.message ? e.message : "No pudimos cargar tu banco de ideas.");
     }
   }, [auth]);
 
   const cargarSugs = useCallback(async (desde: number, reemplazar: boolean) => {
     setCargandoSugs(true);
+    setErrorSugs(null);
     try {
       const q = new URLSearchParams({ desde: String(desde) });
       if (formato) q.set("formato", formato);
@@ -45,7 +50,8 @@ export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
       setSugs((prev) => (reemplazar ? d.filas : [...prev, ...d.filas]));
       setQuedan(d.quedan);
     } catch (e) {
-      setAviso({ tipo: "error", texto: e instanceof Error && e.message ? e.message : "No se pudieron cargar las sugerencias." });
+      if (reemplazar) setSugs([]);
+      setErrorSugs(e instanceof Error && e.message ? e.message : "No pudimos cargar las ideas.");
     } finally {
       setCargandoSugs(false);
     }
@@ -76,12 +82,12 @@ export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
   return (
     <div className="lista" style={{ gap: "var(--e4)" }}>
       <div className="neg-cabecera">
-        <div className="chips" role="tablist">
-          <button className="chip" role="tab" aria-pressed={vista === "sugerencias"} onClick={() => setVista("sugerencias")}>
+        <div className="chips" role="group" aria-label="Qué ver">
+          <button className="chip" aria-pressed={vista === "sugerencias"} onClick={() => setVista("sugerencias")}>
             Ideas para ti
           </button>
-          <button className="chip" role="tab" aria-pressed={vista === "banco"} onClick={() => setVista("banco")}>
-            Mi banco <span className="chip-n">{enBanco}</span>
+          <button className="chip" aria-pressed={vista === "banco"} onClick={() => setVista("banco")}>
+            Mi banco {ideas ? <span className="chip-n">{enBanco}</span> : null}
           </button>
         </div>
         <div className="chips" role="group" aria-label="Formato">
@@ -92,7 +98,10 @@ export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
         </div>
       </div>
 
-      {aviso ? <div className={aviso.tipo === "error" ? "login-error" : "comp-ok"} role="status">{aviso.texto}</div> : null}
+      {/* La region queda montada siempre: si aparece junto con el texto, algunos lectores no la leen (NCE-063). */}
+      <div role="status" className={aviso ? undefined : "sr-only"}>
+        {aviso ? <div className={aviso.tipo === "error" ? "login-error" : "comp-ok"}>{aviso.texto}</div> : null}
+      </div>
 
       {vista === "sugerencias" ? (
         <>
@@ -122,7 +131,9 @@ export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
             ))}
             {cargandoSugs && !sugs.length ? Array.from({ length: 6 }, (_, k) => <div key={k} className="esq" style={{ height: 220 }} />) : null}
           </div>
-          {!cargandoSugs && !sugs.length ? (
+          {errorSugs ? (
+            <Fallo texto={errorSugs} ocupado={cargandoSugs} reintentar={() => void cargarSugs(sugs.length, !sugs.length)} />
+          ) : !cargandoSugs && !sugs.length ? (
             <div className="card" style={{ padding: "var(--e5)", color: "var(--texto-2)" }}>Ya revisaste todas las ideas de este formato. Vuelve mañana: se suman nuevas a medida que publicas y que la competencia publica.</div>
           ) : null}
           {quedan > 0 ? (
@@ -134,7 +145,9 @@ export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
       ) : (
         <>
           {puedeEditar ? <NuevaIdea onGuardar={(c) => accion(() => enviarIdea(jwt, "POST", c), "Idea agregada.")} formato={formato} /> : null}
-          <div className="tablero">
+          {errorIdeas ? <Fallo texto={errorIdeas} reintentar={() => void cargarIdeas()} /> : null}
+          {!ideas && !errorIdeas ? <Esqueleto filas={2} alto={140} /> : null}
+          {ideas ? <div className="tablero">
             {COLUMNAS.map((col, k) => {
               const items = visibles.filter((i) => i.estado === col.v);
               return (
@@ -152,9 +165,19 @@ export function Mesa({ jwt }: { d: Analisis; jwt: string | null }) {
                 </section>
               );
             })}
-          </div>
+          </div> : null}
         </>
       )}
+    </div>
+  );
+}
+
+function Fallo({ texto, ocupado = false, reintentar }: { texto: string; ocupado?: boolean; reintentar: () => void }) {
+  return (
+    <div className="login-error" role="alert">
+      <Icono nombre="error" size={15} />
+      <span>{texto}</span>
+      <button className="btn btn-mini" disabled={ocupado} onClick={reintentar}>{ocupado ? "Reintentando…" : "Reintentar"}</button>
     </div>
   );
 }

@@ -739,6 +739,28 @@ const CHEQUEOS = [
       return fallas;
     },
   },
+  {
+    id: "ui-tokens-definidos",
+    area: "interfaz",
+    titulo: "Todo var(--token) sin valor por defecto existe en algun CSS de src/",
+    // 2026-12-30: .btn-primario usaba color: var(--fondo), que nunca existio. El navegador
+    // no avisa: descarta la regla y hereda el color. En el tema oscuro el boton principal
+    // de toda la app quedaba con texto marfil sobre dorado.
+    correr() {
+      const definidos = new Set();
+      const usos = [];
+      for (const ruta of archivos("src", [".css", ".tsx", ".ts"])) {
+        const original = leer(ruta);
+        const texto = ruta.endsWith(".css") ? cssSinComentarios(original) : original;
+        // Definicion en CSS (--x: …) o en un style de React ("--x": …).
+        for (const m of texto.matchAll(/(?:^|[{;\s"'])(--[\w-]+)["']?\s*:/g)) definidos.add(m[1]);
+        for (const m of texto.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) usos.push({ ruta, original, token: m[1], linea: lineaDe(texto, m.index) });
+      }
+      return usos
+        .filter((u) => !definidos.has(u.token) && !excepcion(u.original, u.linea, this.id))
+        .map((u) => ({ archivo: u.ruta, linea: u.linea, detalle: `${u.token} no esta definido: el navegador ignora la regla sin avisar` }));
+    },
+  },
 ];
 
 const json = process.argv.includes("--json");
