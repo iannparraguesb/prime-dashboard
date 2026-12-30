@@ -246,6 +246,183 @@ class Respaldo(unittest.TestCase):
         self.assertEqual(pasos, ["upsert", ("DELETE", "t?id=in.(vieja)")])
 
 
+class PanelRapido(unittest.TestCase):
+    """finanzas_a_supabase.py --solo ventas: lo que corre con cada aviso del sheet o de GHL."""
+
+    OPP = {"id": "o1", "createdAt": "2026-12-10T12:00:00Z", "pipelineStageId": "ag", "name": "Ana Soto"}
+    CONTACTO = {"id": "c1", "dateAdded": "2026-12-10T12:00:00Z", "source": "form"}
+
+    def correr(self, argv=("--solo", "ventas"), sheet=True, opps=None, contactos=None, setter=None):
+        pasos, salida = [], io.StringIO()
+
+        def rest(metodo, recurso, cuerpo=None, prefer=None):
+            pasos.append((metodo, recurso.split("?")[0], recurso.partition("?")[2], cuerpo))
+            return 200
+
+        def opciones(valor, defecto):
+            if isinstance(valor, Exception):
+                raise valor
+            return defecto if valor is None else valor
+        with mock.patch.object(fa, "rest", rest), mock.patch.object(fa, "leer", lambda *a: [{"id": "vieja"}]), \
+                mock.patch.object(fa.fx, "descargar_setter", lambda: sheet), \
+                mock.patch.object(fa.fx, "leer_setter", lambda: opciones(setter, [FILA_SHEET])), \
+                mock.patch.object(fa.fx, "ghl_etapas", lambda: {"ag": ("SALES - TEAM", "Agendada")}), \
+                mock.patch.object(fa.fx, "ghl_oportunidades", lambda *a: opciones(opps, [self.OPP])), \
+                mock.patch.object(fa.fx, "ghl_contactos", lambda *a: opciones(contactos, [self.CONTACTO])), \
+                mock.patch.object(fa.fx, "meta_diario", lambda *a: pasos.append(("META", "", "", None)) or []), \
+                mock.patch.object(fa.fx, "dolar_mensual", lambda m: {}), \
+                mock.patch.object(sys, "argv", ["x", *argv]), \
+                contextlib.redirect_stdout(salida), contextlib.redirect_stderr(salida):
+            codigo = fa.main()
+        return codigo, pasos, salida.getvalue()
+
+    @staticmethod
+    def tablas(pasos, metodo="POST"):
+        return [t for m, t, _, _ in pasos if m == metodo]
+
+    def test_deja_las_cuatro_tablas_al_dia_y_no_toca_meta(self):
+        codigo, pasos, _ = self.correr()
+        self.assertEqual(codigo, 0)
+        # El sheet va primero (es lo más rápido) y los contactos al final (son miles).
+        self.assertEqual(self.tablas(pasos), ["negocio_llamada", "negocio_carga", "negocio_agenda", "negocio_lead", "negocio_carga"])
+        self.assertNotIn("META", [m for m, *_ in pasos])
+
+    def test_solo_gasto_no_toca_ventas(self):
+        codigo, pasos, _ = self.correr(("--solo", "gasto"))
+        self.assertEqual(codigo, 0)
+        self.assertFalse({"negocio_llamada", "negocio_agenda", "negocio_lead"} & set(self.tablas(pasos)))
+
+    def test_ninguna_tabla_queda_vacia_en_medio(self):
+        _, pasos, _ = self.correr()
+        for tabla in ("negocio_llamada", "negocio_agenda", "negocio_lead"):
+            with self.subTest(tabla):
+                self.assertEqual([m for m, t, *_ in pasos if t == tabla], ["POST", "DELETE"])
+        self.assertTrue(all(q == "id=in.(vieja)" for m, _, q, _ in pasos if m == "DELETE"))
+
+    def test_una_fuente_caida_no_tapa_a_la_otra_y_queda_en_rojo(self):
+        codigo, pasos, _ = self.correr(opps=RuntimeError("HTTP 401: x"))
+        self.assertEqual((codigo, self.tablas(pasos)), (1, ["negocio_llamada", "negocio_carga"]))
+        codigo, pasos, _ = self.correr(sheet=False)
+        self.assertEqual(codigo, 1)
+        self.assertIn("negocio_agenda", self.tablas(pasos))
+        self.assertNotIn("negocio_llamada", self.tablas(pasos))
+
+    def test_una_lista_vacia_de_ghl_no_borra_el_panel(self):
+        for vacio in ({"opps": []}, {"contactos": []}):
+            with self.subTest(vacio):
+                codigo, pasos, _ = self.correr(**vacio)
+                self.assertEqual(codigo, 1)
+                self.assertNotIn("negocio_lead", self.tablas(pasos, "DELETE"))
+
+    def test_el_error_no_muestra_a_la_persona(self):
+        _, _, texto = self.correr(opps=RuntimeError("HTTP 500: Ana Soto ana@correo.cl"))
+        self.assertIn("HTTP 500", texto)
+        self.assertNotIn("Ana", texto)
+
+
+FILA_SHEET = {"fecha": dt.date(2026, 12, 14), "prospecto": "Ana Soto", "fuente": "", "detalle": "", "asistio": "Sí", "nota": None,
+              "resultado": "Cerró", "plan": "", "monto": 1300.0, "objecion": "", "seguimiento": "", "notas": ""}
+
+
+class SheetAMedioEscribir(unittest.TestCase):
+    """Con avisos en tiempo real se lee mientras alguien escribe."""
+    COLUMNAS = ["Fecha", "Prospecto", "Fuente del lead", "Detalle de la fuente (qué story, reel o anuncio)", "¿Asistió?",
+                "Del 1 al 10", "Resultado", "Plan vendido", "Monto ($)", "Objeción principal", "Próximo seguimiento", "Notas"]
+
+    def leer(self, *filas):
+        with tempfile.TemporaryDirectory() as d:
+            ruta = pathlib.Path(d) / "s.csv"
+            lineas = [self.COLUMNAS, *([f.get(c, "") for c in self.COLUMNAS] for f in filas)]
+            ruta.write_text("\n".join(",".join(f'"{x}"' for x in li) for li in lineas), encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch.object(fa.fx, "SETTER_CSV", ruta), contextlib.redirect_stderr(err):
+                return fa.fx.leer_setter(), err.getvalue()
+
+    def test_una_celda_mal_escrita_no_frena_las_demas(self):
+        filas, err = self.leer({"Fecha": "14-12-2026", "Prospecto": "Ana Soto", "Del 1 al 10": "8/10", "Monto ($)": "$1,300.00"},
+                               {"Fecha": "14/12/26", "Prospecto": "Beto Ruiz", "Monto ($)": "por ver"})
+        self.assertEqual([(f["fecha"], f["nota"], f["monto"]) for f in filas],
+                         [(dt.date(2026, 12, 14), None, 1300.0), (dt.date(2026, 12, 14), None, None)])
+        self.assertEqual(fa.fx.FILAS_ILEGIBLES, [])
+        self.assertNotIn("Ana", err)
+
+    def test_una_fecha_ilegible_no_borra_la_llamada_que_ya_estaba(self):
+        filas, err = self.leer({"Fecha": "14-12-2026", "Prospecto": "Ana Soto"}, {"Fecha": "ayer", "Prospecto": "Beto Ruiz"})
+        self.assertEqual((len(filas), fa.fx.FILAS_ILEGIBLES), (1, [3]))
+        self.assertIn("fila 3", err)
+        self.assertNotIn("Beto", err)
+        pasos = []
+        with mock.patch.object(fa, "rest", lambda m, r, *a, **k: pasos.append(m)), \
+                mock.patch.object(fa, "leer", lambda *a: [{"id": "vieja"}]), contextlib.redirect_stdout(io.StringIO()):
+            fa.cargar_setter(filas)
+            self.assertNotIn("DELETE", pasos)
+            fa.fx.FILAS_ILEGIBLES.clear()
+            fa.cargar_setter(filas)
+        self.assertIn("DELETE", pasos)
+
+
+class AvisoDeCitas(unittest.TestCase):
+    def correr(self, metodo, opps, **extra):
+        citas, guardado = [cita("Ana Soto", "2026-12-14T16:00")], []
+        filas = [fila("Ana Soto", "2026-12-14", "Cerró", monto=1300)]
+
+        def ghl(m, ruta, cuerpo=None):
+            if m != "GET":
+                raise AssertionError("escribió en GHL") if metodo == "citas" else None
+            return {"pipelines": [{"name": sg.PIPELINE, "id": "pipe"}], "tasks": []}
+        with mock.patch.object(v, "traer_todo", lambda a: (filas, ETAPAS, opps, [], {}, v.decidir(citas, filas, opps, ETAPAS, AHORA))), \
+                mock.patch.object(v, "guardar_panel", lambda d, a: guardado.extend(d) or True), \
+                mock.patch.object(v, "aplicar_cambio", lambda r, *a: None), mock.patch.object(fa, "cargar_setter"), \
+                mock.patch.object(sg, "ghl", ghl), contextlib.redirect_stdout(io.StringIO()):
+            codigo = v.actualizar_citas() if metodo == "citas" else v.vigilar(True)
+        return codigo, guardado
+
+    def test_actualiza_el_panel_sin_escribir_en_ghl(self):
+        codigo, guardado = self.correr("citas", {"Ana Soto": [opp()]})
+        self.assertEqual((codigo, guardado[0]["estado"]), (0, "con_resultado"))
+
+    def test_informa_cuantas_creo_para_que_el_paso_siguiente_espere(self):
+        for opps, creadas in (({}, "1"), ({"Ana Soto": [opp()]}, "0")):
+            with self.subTest(creadas), tempfile.TemporaryDirectory() as d:
+                ruta = pathlib.Path(d) / "salida"
+                with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(ruta)}):
+                    self.correr("vigia", opps)
+                self.assertEqual(ruta.read_text(), f"creadas={creadas}\n")
+
+
+class SetterAGhl(unittest.TestCase):
+    def test_la_falla_de_una_persona_no_corta_a_las_demas(self):
+        personas = ["Ana Soto", "Beto Ruiz"]
+        opps = [{"id": p[0], "pipelineId": "pipe", "pipelineStageId": "ag", "createdAt": "2026-12-10T12:00:00Z",
+                 "lastStageChangeAt": "2026-12-10T12:00:00Z", "monetaryValue": 0, "contact": {"id": p, "name": p}} for p in personas]
+        escrito = []
+
+        def ghl(metodo, ruta, cuerpo=None):
+            if metodo == "GET":
+                return {"pipelines": [{"name": sg.PIPELINE, "id": "pipe", "stages": [{"id": k, "name": e} for k, e in ETAPAS.items()]}]}
+            if ruta.endswith("/A"):
+                raise RuntimeError("PUT /x: HTTP 500 Ana Soto")
+            escrito.append(ruta)
+        salida = io.StringIO()
+        with mock.patch.object(sg, "ghl", ghl), mock.patch.object(sg.fx, "descargar_setter", lambda: True), \
+                mock.patch.object(sg.fx, "leer_setter", lambda: [fila(p, "2026-12-14", "No cerró") for p in personas]), \
+                mock.patch.object(sg.fx, "ghl_oportunidades", lambda d: opps), mock.patch.object(sys, "argv", ["x", "--aplicar"]), \
+                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), contextlib.redirect_stdout(salida):
+            codigo = sg.main()
+        self.assertEqual((codigo, escrito), (1, ["/opportunities/B"]))
+        self.assertIn("FALLA HTTP 500", salida.getvalue())
+        self.assertNotIn("Ana", salida.getvalue())
+
+
+class LogsPublicos(unittest.TestCase):
+    def test_el_cuerpo_de_un_error_solo_se_ve_a_mano(self):
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertEqual(fa.fx.detalle_error("Failing row contains (Ana Soto)"), "")
+
+    def test_el_log_de_espia_no_nombra_la_cuenta(self):
+        self.assertEqual(comp.sin_usuario("Instagram no reconoce a @fulana.fit. Revisa", "fulana.fit"), "Instagram no reconoce a la cuenta. Revisa")
+
+
 class Competencia(unittest.TestCase):
     """El job diario estuvo rojo el 15 y 16-dic-2026 por una cuenta de Espía."""
 
@@ -269,6 +446,12 @@ class Competencia(unittest.TestCase):
     def test_cuenta_que_ya_es_propia_no_corta_la_corrida(self):
         codigo, marcas = self.correr(["uno", "marcelo", "dos"], propias=["marcelo"])
         self.assertEqual((codigo, marcas), (0, {"uno": "listo", "marcelo": "error", "dos": "listo"}))
+
+    def test_el_diario_del_25_al_29_de_diciembre(self):
+        # 7 listas, una que Instagram no reconoce y una propia: main salía con 1 por la octava.
+        cuentas = [f"c{i}" for i in range(1, 8)] + ["rota", "propia"]
+        codigo, marcas = self.correr(cuentas, propias=["propia"], caidas=["rota"])
+        self.assertEqual((codigo, marcas["rota"], marcas["c7"]), (0, "error", "listo"))
 
     def test_un_competidor_caido_no_es_rojo_pero_todos_si(self):
         self.assertEqual(self.correr(["uno", "dos"], caidas=["uno"])[0], 0)

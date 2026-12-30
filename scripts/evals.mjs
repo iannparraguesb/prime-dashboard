@@ -689,7 +689,8 @@ const CHEQUEOS = [
     correr() {
       const fallas = [];
       // Alumnos y competencia: en Espia, un @ vigilado puede ser el de un alumno.
-      for (const ruta of archivos("ingesta/tools", [".py"]).filter((r) => /alumno|competencia/.test(r))) {
+      // Ventas: el sheet y GHL traen nombres de prospectos, y sync-ventas.yml corre decenas de veces al dia.
+      for (const ruta of archivos("ingesta/tools", [".py"]).filter((r) => /alumno|competencia|setter|vigia|finanzas_a_supabase/.test(r))) {
         const texto = leer(ruta);
         // La llamada print(...) completa, aunque ocupe varias lineas.
         for (const m of texto.matchAll(/\bprint\(/g)) {
@@ -697,7 +698,7 @@ const CHEQUEOS = [
           while (i < texto.length && nivel > 0) { if (texto[i] === "(") nivel++; else if (texto[i] === ")") nivel--; i++; }
           const llamada = texto.slice(m.index, i);
           const linea = lineaDe(texto, m.index);
-          if (/username|json\.dumps|\{e\}|str\(e\)|@\{/.test(llamada) && !excepcion(texto, linea, this.id)) {
+          if (/username|json\.dumps|\{e\}|str\(e\)|@\{|\{err\b|prospecto/.test(llamada) && !excepcion(texto, linea, this.id)) {
             fallas.push({ archivo: ruta, linea, detalle: "log con datos del alumno: usa etiqueta(con) y solo codigos o conteos" });
           }
         }

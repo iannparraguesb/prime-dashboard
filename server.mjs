@@ -27,6 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { HttpError, json, readBody, textField, uuid, rateLimit, reportError } from "./backend/security.mjs";
 import { sugerencias } from "./backend/ideas.mjs";
 import { rutaInstagram, dispararWorkflow } from "./backend/instagram.mjs";
+import { avisoVentas } from "./backend/hooks.mjs";
 import { atribuirVentas, claveInstagram } from "./backend/atribucion.mjs";
 import { registrarAlumno, rutaInvitaciones } from "./backend/registro.mjs";
 
@@ -1447,6 +1448,7 @@ async function atender(req, res) {
     "/api/clientes": ["POST"],
     "/api/clientes/notas": ["POST", "DELETE"],
     "/api/registro": ["POST"],
+    "/api/hooks/ventas": ["POST"],
     "/api/invitaciones": ["GET", "POST", "DELETE"],
     "/api/yo": ["GET"],
     "/api/cabecera": ["GET"],
@@ -1460,7 +1462,8 @@ async function atender(req, res) {
   // Solo confiar en la cabecera de IP normalizada por Vercel. Local: socket.
   const ip = ENV.VERCEL ? req.headers["x-vercel-forwarded-for"] || "unknown" : req.socket?.remoteAddress || "local";
   if (!await rateLimit(`ip:${ip}`, 120, ENV)) return json(res, { error: "Demasiadas solicitudes. Espera un minuto." }, 429, { "retry-after": "60" });
-  // Unica ruta sin sesion: quien se registra todavia no tiene cuenta. Cuota
+  if (url.pathname === "/api/hooks/ventas") return await avisoVentas(req, res, ENV, ip);
+  // Unica ruta publica sin sesion: quien se registra todavia no tiene cuenta. Cuota
   // propia y baja para que adivinar codigos no sea practico.
   if (url.pathname === "/api/registro") {
     if (!await rateLimit(`registro:${ip}`, 5, ENV)) return json(res, { error: "Demasiados intentos. Espera un minuto." }, 429, { "retry-after": "60" });

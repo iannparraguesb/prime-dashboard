@@ -5,6 +5,7 @@ mueve la oportunidad en GoHighLevel y deja el estado en el panel.
 
 Uso:
     python3 tools/vigia_llamadas.py              # solo muestra qué haría
+    python3 tools/vigia_llamadas.py --citas      # actualiza las citas del panel, sin tocar GHL
     python3 tools/vigia_llamadas.py --aplicar    # escribe en GHL y Supabase
     python3 tools/vigia_llamadas.py --verificar  # relee todo y falla si algo no quedó conectado
 
@@ -313,7 +314,7 @@ def vigilar(aplicar):
     id_etapa = {e: k for k, e in pipe.items()}
     d = sg.ghl("GET", f"/opportunities/pipelines?locationId={fx.ENV['GHL_LOCATION_ID']}")
     id_pipeline = next(p["id"] for p in d["pipelines"] if p["name"] == sg.PIPELINE)
-    hechos = creadas = cerradas = 0
+    hechos = creadas = cerradas = nuevas = 0
     # La falla de una cita no corta las demás: se cuenta, y el job queda en rojo al final.
     def intentar(f, *a):
         nonlocal errores
@@ -328,15 +329,32 @@ def vigilar(aplicar):
         antes = errores
         intentar(aplicar_cambio, r, id_etapa, id_pipeline)
         hechos += errores == antes
+        # También cuenta la que falló: un timeout no significa que GHL no la creó (NCE-003).
+        nuevas += r["cambio"]["tipo"] == "crear"
     for r in pendientes:
         creadas += bool(intentar(poner_tarea, r["cita"], ahora))
     for r in recientes:
         if r["estado"] in ("con_resultado", "reagendada", "cancelada"):
             cerradas += bool(intentar(cerrar_tarea, r["cita"]))
     guardar_panel(decisiones, ahora)
+    if os.environ.get("GITHUB_OUTPUT"):
+        # El paso siguiente espera al buscador de GHL solo si aquí se creó algo.
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"creadas={nuevas}\n")
     lineas.append(f"GHL: {hechos} oportunidades actualizadas · {creadas} tareas creadas · {cerradas} tareas cerradas · {errores} errores")
     publicar(lineas)
     return 1 if errores else 0
+
+
+def actualizar_citas():
+    """Lo que corre con cada aviso del sheet o de GHL: el panel queda al día y GHL no se toca.
+    Mover etapas espera al reloj, para no llevar a GHL un resultado que todavía se está escribiendo."""
+    ahora = dt.datetime.now(CHILE)
+    *_, decisiones = traer_todo(ahora)
+    guardar_panel(decisiones, ahora)
+    cuenta, _ = resumen(decisiones)
+    publicar([f"Citas por estado: {cuenta}"])
+    return 0
 
 
 def verificar():
@@ -377,8 +395,11 @@ def main():
     ap = argparse.ArgumentParser()
     modo = ap.add_mutually_exclusive_group()
     modo.add_argument("--aplicar", action="store_true", help="escribe en GHL y Supabase; sin esto solo muestra el plan")
+    modo.add_argument("--citas", action="store_true", help="actualiza las citas del panel sin escribir en GHL")
     modo.add_argument("--verificar", action="store_true", help="relee sheet, GHL y panel, y falla si no calzan")
     a = ap.parse_args()
+    if a.citas:
+        return actualizar_citas()
     return verificar() if a.verificar else vigilar(a.aplicar)
 
 

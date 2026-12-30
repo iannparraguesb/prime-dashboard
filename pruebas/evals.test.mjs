@@ -107,6 +107,9 @@ const PLANTADOS = [
   ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/ig_alumnos.py": 'print(f"  @{con.get(\'username\')}: listo")\n' }],
   ["ui-salida-protegida", { "src/Nav.tsx": 'export const N = () => <button onClick={() => void s.salir()}>Salir</button>;\n' }],
   ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/ig_competencia.py": 'print(f"  ✅ @{u}: listo")\n' }],
+  // El mensaje de error de Espia nombra a la cuenta: es para el panel, no para el log.
+  ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/ig_competencia.py": 'print(f"  x {etiqueta}: {err[:110]}")\n' }],
+  ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/setter_a_ghl.py": 'print(f"  [hecho] {s[\'prospecto\']}: {texto}")\n' }],
   ["ui-imagenes-con-alt", { "src/Img.tsx": 'export const I = () => <img src="a.png" />;\n' }],
   // NCE-049: la tabla con dueno sale de las migraciones, tambien por "add column".
   ["consultas-por-cuenta", { "server.mjs": "rest('dashboard_tarea?select=*&archivada=is.false&limit=200', {jwt});\n" }],

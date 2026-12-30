@@ -5,11 +5,16 @@ actualiza el panel. Si nadie anotó el resultado, lo pide con una tarea en GHL y
 
 ```
 Supabase pg_cron (minutos 5 y 35)
-  └─► GitHub: sync-ventas.yml
-        1. vigia_llamadas.py --aplicar    citas de GHL × sheet × etapa → mueve, crea o cierra tareas, actualiza el panel
-        2. setter_a_ghl.py --aplicar      llamadas del sheet que no están en el calendario (cruce por nombre)
-        3. vigia_llamadas.py --verificar  relee las tres partes; rojo si algo no quedó conectado
+  └─► GitHub: sync-ventas.yml, con vigia=true
+        1. finanzas_a_supabase.py --solo ventas   sheet y GHL al panel, antes que todo lo demás
+        2. vigia_llamadas.py --aplicar    citas de GHL × sheet × etapa → mueve, crea o cierra tareas, actualiza el panel
+        3. setter_a_ghl.py --aplicar      llamadas del sheet que no están en el calendario (cruce por nombre)
+        4. vigia_llamadas.py --verificar  relee las tres partes; rojo si algo no quedó conectado
 ```
+
+El mismo workflow corre también con cada aviso del sheet o de GHL y cada 10 minutos, sin `vigia`: hace el paso 1 y
+`vigia_llamadas.py --citas`, que actualiza las citas del panel sin escribir en GHL. Así una llamada recién anotada
+sale de "Llamadas sin resultado" sin esperar al vigía. Ver [tiempo-real-ventas.md](tiempo-real-ventas.md).
 
 ## Qué decide
 
@@ -33,10 +38,8 @@ No sabe si alguien compró hasta que una persona lo anota en el sheet o en GHL. 
 
 ## Activarlo
 
-1. Aplicar `supabase/migrations/0023_vigia_llamadas.sql`.
-2. Mergear a `main`.
-3. Correr `supabase/reloj_vigia.sql` con un token de GitHub (instrucciones dentro). Sin este paso funciona, pero con
-   el horario de GitHub: pocas veces al día y a deshora.
+Los pasos están en [tiempo-real-ventas.md](tiempo-real-ventas.md#activarlo). Sin el reloj funciona igual, pero con el
+horario de GitHub: pocas veces al día y a deshora.
 
 ## Reglas que dejó este arreglo
 

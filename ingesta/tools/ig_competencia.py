@@ -82,6 +82,10 @@ def rest(recurso, cuerpo=None, metodo="GET", prefer=None):
         raise SystemExit(f"Supabase {recurso.split('?')[0]} {e.code}")
 
 
+def sin_usuario(texto, username):
+    return texto.replace(f"@{username}", "la cuenta").replace(username, "la cuenta")
+
+
 def descubrir(username, n=50):
     """Dos intentos: Instagram a veces responde "Invalid user id" a una cuenta que
     existe y que al rato contesta bien (visto el 16-dic-2026)."""
@@ -114,6 +118,9 @@ def _descubrir(username, n):
         if "does not exist" in msg or "cannot be found" in msg:
             legible = (f"@{username} no existe, o no es una cuenta Business/Creator publica. "
                        "business_discovery solo funciona con esas.")
+        elif "Invalid user id" in msg:
+            legible = (f"Instagram no reconoce a @{username}. Revisa que el usuario siga existiendo "
+                       "y que la cuenta sea Business o Creator pública.")
         elif "Application does not have permission" in msg:
             legible = "El token no tiene permiso para business_discovery."
         else:
@@ -224,7 +231,8 @@ def main():
         datos, err = descubrir(u)
         if err:
             marcar(filas, lambda v: {"estado": "error", "ultimo_error": err, "analizada_en": ahora()})
-            print(f"  ✗ {etiqueta}: {err[:110]}")
+            # `ultimo_error` nombra a la cuenta porque se lee en Espía; el log es público (NCE-046).
+            print(f"  ✗ {etiqueta}: {sin_usuario(err, u)[:110]}")
             return False
 
         cid = f"externa:{u}"
