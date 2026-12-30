@@ -91,6 +91,9 @@ const PLANTADOS = [
   ["policies-reaplicables", { "supabase/migrations/0001_base.sql": base.replace("drop policy if exists cosa_lee on public.cosa;", "") }],
   ["rls-en-tablas", { "supabase/migrations/0001_base.sql": base.replace("alter table public.cosa enable row level security;", "") }],
   ["sin-grants-anon", { "supabase/migrations/0001_base.sql": base + "\ngrant select on public.cosa to anon;" }],
+  // NCE-054: un token pegado en un .sql con DDL queda en el log de Postgres.
+  ["sql-sin-secretos-pegados", { "supabase/reloj.sql": "create schema if not exists reloj;\ndo $$ declare v_token text := 'PEGA_AQUI_EL_TOKEN'; begin perform 1; end $$;\n" }],
+  ["sql-sin-secretos-pegados", { "supabase/reloj.sql": "select vault.create_secret('ghp_literal', 'gh_token', 'x');\n" }],
   ["firmas-de-funcion", { "supabase/migrations/0002_cambio.sql": "create or replace function public.f(p integer, q text default null) returns int language sql security definer set search_path = '' as $$ select 1 $$;" }],
   ["secretos-en-front", { "src/clave.ts": "const k = import.meta.env.VITE_SUPABASE_SERVICE_KEY;\n" }],
   ["secretos-en-front", { ".env.example": "VITE_IG_APP_SECRET=\n" }],

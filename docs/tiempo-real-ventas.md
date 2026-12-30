@@ -112,7 +112,9 @@ El orden importa: cada paso usa el anterior.
 ## Comprobar que sigue funcionando
 
 - **Panel:** en Ventas, la línea de cada fuente ("Sheet del setter", "GoHighLevel") no debería pasar de 15 minutos entre
-  las 9:00 y las 23:00. Si una se atrasa más de 2 horas en ese horario, el panel la marca como atrasada.
+  las 9:00 y las 23:00. Si una se atrasa más de 10 horas dentro de ese horario, el panel la marca como atrasada.
+  Ese umbral es holgado a propósito mientras el reloj no lleve unos días medido. **Después de una semana con el reloj
+  encendido**, pide bajar `horasDeReloj` a 2 en `src/lib/tiempos.ts`: así una falla se nota en un par de horas.
 - **GitHub → Actions:** "Ventas · solo panel" (avisos y reloj) y "Ventas · panel y vigía" (minutos 5 y 35). Una corrida
   "cancelled" esperaba su turno y llegó otra más nueva. No se pierde nada: la nueva lee lo mismo, y si la cancelada
   era la del vigía, una de las siguientes hace su trabajo. Cuando eso pasa, el resumen de esa corrida lo dice, aunque

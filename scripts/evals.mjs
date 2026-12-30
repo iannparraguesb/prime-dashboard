@@ -270,6 +270,31 @@ const CHEQUEOS = [
     },
   },
   {
+    // NCE-054. Con log_statement = 'ddl' (el valor de Supabase), Postgres registra TODO el
+    // texto enviado si alguna sentencia es DDL: un token pegado en un .sql con un
+    // `create ...` termina legible en los logs del proyecto. El secreto se crea desde la
+    // pantalla de Vault y el SQL solo comprueba que existe.
+    id: "sql-sin-secretos-pegados",
+    area: "seguridad",
+    titulo: "Ningun .sql pide pegar un secreto ni lo guarda desde un literal",
+    correr() {
+      const fallas = [];
+      const SUPA = join(RAIZ, "supabase");
+      const archivos = existsSync(SUPA) ? readdirSync(SUPA, { recursive: true }).map(String).filter((f) => f.endsWith(".sql")).sort() : [];
+      for (const f of archivos) {
+        const crudo = readFileSync(join(SUPA, f), "utf8");
+        const texto = sinComentarios(crudo);
+        const marcar = (indice, detalle) => {
+          const linea = lineaDe(texto, indice);
+          if (!excepcion(crudo, linea, this.id)) fallas.push({ archivo: `supabase/${f}`, linea, detalle });
+        };
+        for (const m of texto.matchAll(/'[^'\n]*\b(?:PEGA|PEGAR|REEMPLAZA|PON)[_ ]?AQU[IÍ][^'\n]*'/gi)) marcar(m.index, "pide pegar un valor en el archivo: quedaria en el log de Postgres y en el historial del editor SQL. Crealo desde Vault y que el SQL solo compruebe que existe");
+        for (const m of texto.matchAll(/\bvault\.(?:create_secret\s*\(\s*|update_secret\s*\(\s*[^,()]+,\s*)'/gi)) marcar(m.index, "guarda un secreto desde un literal: el valor queda escrito en el SQL");
+      }
+      return fallas;
+    },
+  },
+  {
     id: "firmas-de-funcion",
     area: "base de datos",
     titulo: "Cambiar los argumentos de una funcion la dropea antes (sin sobrecargas huerfanas)",
