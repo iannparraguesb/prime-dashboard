@@ -1281,7 +1281,9 @@ async function construirNegocio(jwt, deCuenta) {
         nota: aNumero(l.nota), resultado: l.resultado ?? null, plan: l.plan ?? null, monto_usd: aNumero(l.monto_usd),
         objecion: l.objecion ?? null, seguimiento: l.seguimiento ?? null,
       })),
-      agendas_recientes: [...agendas].sort((a, b) => b.creado.localeCompare(a.creado)).slice(0, 40).map((a) => ({
+      // Sin recorte: el pipeline arma "Agendado" de cada mes con esta lista. La tabla
+      // "Últimas agendas" muestra solo las primeras. El id desempata las del mismo dia.
+      agendas_recientes: [...agendas].sort((a, b) => b.creado.localeCompare(a.creado) || String(a.id).localeCompare(String(b.id))).map((a) => ({
         creado: a.creado, nombre: a.nombre ?? null, fuente_ghl: a.fuente_ghl ?? null, origen: a.origen, etapa: a.etapa ?? null,
       })),
     },

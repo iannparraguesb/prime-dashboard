@@ -259,6 +259,8 @@ export interface Negocio {
     revisada_en: string; proximas: number;
     sin_resultado: { id: string; inicio: string; nombre: string | null; calendario: string; motivo: string | null }[];
   } | null;
+  /** Todas las agendas cargadas de GHL, de la más nueva a la más vieja. El pipeline las necesita
+   *  completas: recortarlas dejaba a los meses anteriores con menos gente sin avisar. */
   agendas_recientes: { creado: string; nombre: string | null; fuente_ghl: string | null; origen: string; etapa: string | null }[];
 }
 
