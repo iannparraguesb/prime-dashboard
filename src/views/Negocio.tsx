@@ -112,6 +112,7 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
 
       <Semanas semanas={n.semanas} />
       <Conciliacion n={n} />
+      <SinResultado c={n.citas} />
       <Llamadas n={n} m={mes} />
       <Agendas n={n} />
     </div>
@@ -302,7 +303,9 @@ function Pendientes({ n }: { n: DatosNegocio }) {
   const sinOrigen = n.origen_agendas.find((o) => o.nombre === "Sin UTM")?.n ?? 0;
   const sinFuente = n.llamadas.filter((l) => !l.fuente).length;
   const sinPieza = n.atribucion ? n.atribucion.cobertura.ventas - n.atribucion.cobertura.con_pieza : 0;
+  const sinResultado = n.citas?.sin_resultado.length ?? 0;
   const items = [
+    sinResultado ? { n: sinResultado, t: sinResultado === 1 ? "llamada pasó y nadie anotó el resultado" : "llamadas pasaron y nadie anotó el resultado", a: "#sin-resultado" } : null,
     conflictos ? { n: conflictos, t: "ventas no cuadran entre GHL y el sheet", a: "#conciliacion" } : null,
     sinPieza ? { n: sinPieza, t: "ventas sin link de la pieza que las trajo", a: "#atribucion" } : null,
     sinFuente ? { n: sinFuente, t: "llamadas sin fuente anotada", a: "#llamadas" } : null,
@@ -627,6 +630,43 @@ function Llamadas({ n, m }: { n: DatosNegocio; m: PeriodoNegocio }) {
           </tbody>
         </table>
       </div>
+    </Plegable>
+  );
+}
+
+const HORA_CHILE = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Santiago", dateStyle: "short", timeStyle: "short" });
+
+/** Llamadas del calendario que ya terminaron y no tienen resultado en el sheet ni en GHL. */
+function SinResultado({ c }: { c: DatosNegocio["citas"] }) {
+  if (!c?.sin_resultado.length) return null;
+  return (
+    <Plegable id="sin-resultado" titulo="Llamadas sin resultado" resumen={`${num(c.sin_resultado.length)} por anotar · calendario revisado ${haceCuanto(c.revisada_en)}`}>
+      <div className="tabla-caja">
+        <table>
+          <thead>
+            <tr>
+              <th>Llamada</th>
+              <th>Persona</th>
+              <th>Calendario</th>
+              <th>Qué falta</th>
+            </tr>
+          </thead>
+          <tbody>
+            {c.sin_resultado.map((x) => {
+              const [dia, hora] = HORA_CHILE.format(new Date(x.inicio)).split(" ");
+              return (
+                <tr key={x.id}>
+                  <td>{diaMes(dia)}, {hora}</td>
+                  <td>{x.nombre ?? NADA}</td>
+                  <td>{x.calendario}</td>
+                  <td>{x.motivo ?? NADA}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <Base>Anota el resultado en el sheet o mueve la persona de etapa en GHL: sale de esta lista en la próxima revisión.</Base>
     </Plegable>
   );
 }

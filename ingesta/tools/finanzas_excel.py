@@ -24,6 +24,7 @@ import argparse
 import csv
 import datetime as dt
 import json
+import os
 import pathlib
 import statistics
 import sys
@@ -61,6 +62,12 @@ def load_env():
 ENV = load_env()
 
 
+def detalle_error(cuerpo):
+    """El cuerpo de un error puede traer el nombre o el correo de una persona. Se muestra al
+    correr el script a mano; en Actions no, porque los logs de este repo son públicos (NCE-046)."""
+    return "" if os.environ.get("GITHUB_ACTIONS") else f" {cuerpo[:300]}"
+
+
 def http_json(url, headers=None, data=None):
     body = json.dumps(data).encode() if data is not None else None
     # Sin User-Agent propio, Cloudflare de GHL responde 403 (error 1010) a urllib.
@@ -76,7 +83,7 @@ def http_json(url, headers=None, data=None):
             if e.code in (429, 500, 502, 503) and intento < 3:
                 time.sleep(2 ** intento * 3)
                 continue
-            raise RuntimeError(f"HTTP {e.code}: {e.read().decode()[:300]}") from None
+            raise RuntimeError(f"HTTP {e.code}:{detalle_error(e.read().decode())}") from None
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             # Red cortada, SSL EOF o lectura vencida: tambien son pasajeros.
             if intento < 3:
@@ -239,7 +246,7 @@ def descargar_setter():
         with urllib.request.urlopen(req, timeout=60) as r:
             crudo = r.read()
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        print(f"  ! Sheet del setter sin respuesta ({e}). Se usa el CSV local.", file=sys.stderr)
+        print(f"  ! Sheet del setter sin respuesta ({type(e).__name__}). Se usa el CSV local.", file=sys.stderr)
         return False
     texto = crudo.decode("utf-8-sig")
     if not texto.lstrip().startswith("Fecha,"):
@@ -250,23 +257,56 @@ def descargar_setter():
     return True
 
 
+# Filas del sheet que la última lectura no pudo entender. Mientras haya alguna, nadie borra
+# llamadas del panel: puede ser una venta ya cargada a la que le están corrigiendo la fecha.
+FILAS_ILEGIBLES = []
+
+
+def leer_fecha(texto):
+    """30-12-2026, 30/12/2026 o 30-12-26. None si no es una fecha."""
+    limpio = texto.strip().replace("/", "-").replace(".", "-")
+    for formato in ("%d-%m-%Y", "%d-%m-%y"):
+        try:
+            return dt.datetime.strptime(limpio, formato).date()
+        except ValueError:
+            pass
+    return None
+
+
+def leer_numero(texto, n, columna):
+    """None si la celda está vacía o no es un número: una nota mal escrita no puede frenar el resto."""
+    limpio = texto.replace("$", "").replace(",", "").strip()
+    try:
+        return float(limpio) if limpio else None
+    except ValueError:
+        print(f"  ! Sheet, fila {n}: '{columna}' no es un número. Se carga sin ese dato.", file=sys.stderr)
+        return None
+
+
 def leer_setter():
+    """Se lee mientras el equipo escribe: una fila a medias o mal escrita no puede tumbar las demás.
+    Los avisos dicen la fila, nunca la persona (los logs de Actions son públicos)."""
     filas = []
+    FILAS_ILEGIBLES.clear()
     with SETTER_CSV.open(encoding="utf-8-sig") as f:
-        for r in csv.DictReader(f):
+        for n, r in enumerate(csv.DictReader(f), 2):
             if not r["Fecha"].strip():
                 continue
-            monto = r["Monto ($)"].replace("$", "").replace(",", "").strip()
+            fecha = leer_fecha(r["Fecha"])
+            if fecha is None:
+                FILAS_ILEGIBLES.append(n)
+                print(f"  ! Sheet, fila {n}: la fecha no se entiende (usa día-mes-año). No se carga.", file=sys.stderr)
+                continue
             filas.append({
-                "fecha": dt.datetime.strptime(r["Fecha"].strip(), "%d-%m-%Y").date(),
+                "fecha": fecha,
                 "prospecto": r["Prospecto"].strip(),
                 "fuente": r["Fuente del lead"].strip(),
                 "detalle": r["Detalle de la fuente (qué story, reel o anuncio)"].strip(),
                 "asistio": r["¿Asistió?"].strip(),
-                "nota": float(r["Del 1 al 10"]) if r["Del 1 al 10"].strip() else None,
+                "nota": leer_numero(r["Del 1 al 10"], n, "Del 1 al 10"),
                 "resultado": r["Resultado"].strip(),
                 "plan": r["Plan vendido"].strip(),
-                "monto": float(monto) if monto else None,
+                "monto": leer_numero(r["Monto ($)"], n, "Monto ($)"),
                 "objecion": r["Objeción principal"].strip(),
                 "seguimiento": r["Próximo seguimiento"].strip(),
                 "notas": r["Notas"].strip(),

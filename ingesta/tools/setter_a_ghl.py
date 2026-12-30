@@ -33,6 +33,7 @@ El sheet es la fuente de verdad de las ventas. Este script nunca adivina:
 """
 import argparse
 import datetime as dt
+import os
 import re
 import sys
 import unicodedata
@@ -100,6 +101,11 @@ def candidatos(nombre, claves):
     return [c for c in claves if calza(k, c)]
 
 
+def quien(s):
+    """El nombre solo se muestra al correrlo a mano: los logs de Actions de este repo son públicos."""
+    return "(nombre oculto)" if os.environ.get("GITHUB_ACTIONS") else s["prospecto"]
+
+
 def ghl(metodo, ruta, cuerpo=None):
     url = f"{fx.GHL_BASE}{ruta}"
     if metodo == "GET":
@@ -113,7 +119,7 @@ def ghl(metodo, ruta, cuerpo=None):
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{metodo} {ruta}: HTTP {e.code} {e.read().decode()[:300]}") from None
+        raise RuntimeError(f"{metodo} {ruta.split('?')[0]}: HTTP {e.code}{fx.detalle_error(e.read().decode())}") from None
 
 
 def main():
@@ -151,7 +157,7 @@ def main():
         claves = candidatos(s["prospecto"], por_nombre)
         opps = [o for k in claves for o in por_nombre[k]]
         if len(claves) > 1 or len({o["contact"]["id"] if o.get("contact") else o["id"] for o in opps}) > 1:
-            sin_resolver.append((s, f"varias personas posibles en GHL: {sorted(claves)}"))
+            sin_resolver.append((s, f"{len(claves)} personas posibles en GHL"))
             continue
         if opps:
             ya = [o for o in opps if o["pipelineStageId"] == id_etapa[destino]]
@@ -203,17 +209,24 @@ def main():
     print(f"{len(personas)} personas con resultado en el sheet · {al_dia} ya al día · {len(cambios)} por cambiar · "
           f"{respetadas} con un cambio más reciente en GHL (se respeta) · {sin_oportunidad} sin oportunidad en GHL · "
           f"{len(sin_resolver)} por revisar")
+    fallas = 0
     for s, metodo, ruta, cuerpo, texto in cambios:
         estado = "plan"
         if a.aplicar:
-            ghl(metodo, ruta, cuerpo)
-            estado = "hecho"
-        print(f"  [{estado}] {s['fecha']} {s['prospecto']} ({resultado(s)}): {texto}")
+            # La falla de una persona no corta a las demás (NCE-047): se cuenta y el job queda en rojo.
+            try:
+                ghl(metodo, ruta, cuerpo)
+                estado = "hecho"
+            except (RuntimeError, OSError) as e:
+                fallas += 1
+                codigo = re.search(r"HTTP \d+", str(e))
+                estado = f"FALLA {codigo.group() if codigo else type(e).__name__}"
+        print(f"  [{estado}] {s['fecha']} {quien(s)} ({resultado(s)}): {texto}")
     for s, motivo in sin_resolver:
-        print(f"  [revisar] {s['fecha']} {s['prospecto']}: {motivo}")
+        print(f"  [revisar] {s['fecha']} {quien(s)}: {motivo}")
     if not a.aplicar and cambios:
         print("Nada se escribió. Corre con --aplicar para hacerlo.")
-    return 0
+    return 1 if fallas else 0
 
 
 if __name__ == "__main__":

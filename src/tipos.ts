@@ -254,6 +254,11 @@ export interface Negocio {
     fecha: string; prospecto: string; fuente: string | null; asistio: string | null; nota: Numerico;
     resultado: string | null; plan: string | null; monto_usd: Numerico; objecion: string | null; seguimiento: string | null;
   }[];
+  /** Vigía del calendario. null = falta la migracion 0023 o todavia no corre. */
+  citas: {
+    revisada_en: string; proximas: number;
+    sin_resultado: { id: string; inicio: string; nombre: string | null; calendario: string; motivo: string | null }[];
+  } | null;
   agendas_recientes: { creado: string; nombre: string | null; fuente_ghl: string | null; origen: string; etapa: string | null }[];
 }
 
