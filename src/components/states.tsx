@@ -204,11 +204,11 @@ export function Vista<T extends object>({
   }
   // Un refresco de fondo que falla no borra lo visible, pero se dice. La region queda
   // montada siempre para que el lector de pantalla la anuncie (NCE-063).
-  const hora = estado.actualizado?.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
+  const hora = estado.actualizado?.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   return (
     <>
       <p role="status" className={estado.fallaFondo ? "aviso-global" : "sr-only"}>
-        {estado.fallaFondo ? `No pudimos actualizar. Estás viendo los datos de las ${hora ?? "última carga"}. Lo volvemos a intentar solo, o toca «Volver a cargar».` : ""}
+        {estado.fallaFondo ? `No pudimos actualizar. ${hora ? `Estás viendo los datos de las ${hora}` : "Estás viendo los últimos datos que llegaron"}. Lo intentamos de nuevo solos en un momento; también puedes tocar «Volver a cargar» arriba.` : ""}
       </p>
       {children(estado.datos)}
     </>
