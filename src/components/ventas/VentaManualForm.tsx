@@ -158,22 +158,23 @@ export function VentaManualForm({
 
           <fieldset className="vmano-grupo">
             <legend>De dónde vino</legend>
+            <p className="vmano-ayuda vmano-ancho">Si el link tenía UTM, copia aquí sus valores en este orden: source, medium, campaign y content.</p>
             <label className="vmano-campo">
-              <span>utm_source</span>
+              <span>Fuente</span>
               <input value={fuente} onChange={(e) => setFuente(e.target.value)} list="vmano-fuentes" placeholder="instagram" />
               <datalist id="vmano-fuentes">{FUENTES.map((f) => <option key={f} value={f} />)}</datalist>
             </label>
             <label className="vmano-campo">
-              <span>utm_medium</span>
+              <span>Medio</span>
               <input value={medio} onChange={(e) => setMedio(e.target.value)} list="vmano-medios" placeholder="dm" />
               <datalist id="vmano-medios">{MEDIOS.map((m) => <option key={m} value={m} />)}</datalist>
             </label>
             <label className="vmano-campo">
-              <span>utm_campaign</span>
+              <span>Campaña</span>
               <input value={campana} onChange={(e) => setCampana(e.target.value)} placeholder="dm-ads-ago" />
             </label>
             <label className="vmano-campo">
-              <span>utm_content</span>
+              <span>Anuncio o pieza</span>
               <input value={contenido} onChange={(e) => setContenido(e.target.value)} placeholder="reel-testimonio-ricardo" />
             </label>
             <label className={`vmano-campo vmano-ancho ${!piezaValida ? "vmano-error" : ""}`}>
@@ -191,7 +192,7 @@ export function VentaManualForm({
         {error ? <p className="login-error" role="alert">{error}</p> : null}
 
         <footer className="vmano-pie">
-          <span className="vmano-aviso">Se guarda en este navegador como borrador. No se envía a GHL.</span>
+          <span className="vmano-aviso">Se guarda solo en este navegador: el equipo no la ve y no se envía a GHL.</span>
           <button className="btn" onClick={alCerrar}>Cancelar</button>
           <button className="btn btn-primario" onClick={guardar}>{inicial ? "Guardar cambios" : "Guardar venta"}</button>
         </footer>

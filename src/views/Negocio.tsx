@@ -7,6 +7,7 @@ import { METRICAS_META, ritmoMeta, enviarMeta, type Meta, type MetricaMeta } fro
 import { enviarIdea } from "../lib/ideas";
 import { useVentasLocales, type VentaManual } from "../lib/ventas";
 import { useClientes } from "../lib/clientes";
+import { Frescura } from "../components/ventas/Frescura";
 import { Pipeline } from "../components/ventas/Pipeline";
 import { Utm } from "../components/ventas/Utm";
 import { VentaManualForm } from "../components/ventas/VentaManualForm";
@@ -57,14 +58,25 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
             </button>
           ))}
         </div>
-        <span className="frescura-pill" data-tono={frescura(n.cobertura.ghl?.cargado_en)}>
-          Ventas actualizadas {haceCuanto(n.cobertura.ghl?.cargado_en ?? n.cobertura.meta?.cargado_en)}
-        </span>
       </div>
+      <Frescura cobertura={n.cobertura} recargar={recargar} />
 
       <Kpis m={mes} previo={previo} />
-      <Metas n={n} m={mes} jwt={jwt} recargar={recargar} />
       <Pendientes n={n} />
+      <Pipeline
+        n={n}
+        mes={{ inicio: mes.inicio, fin: mes.fin, nombre: nombreMes(mes.inicio) }}
+        ventas={ventasLocales.ventas}
+        etapas={ventasLocales.etapas}
+        bases={ventasLocales.bases}
+        clientes={clientes}
+        editable={!!jwt}
+        alMover={ventasLocales.mover}
+        alRegistrar={() => abrirForm()}
+        alEditar={(v) => abrirForm(v)}
+        alBorrar={ventasLocales.borrarVenta}
+      />
+      <Metas n={n} m={mes} jwt={jwt} recargar={recargar} />
 
       <section>
         <h2 className="sec-titulo">Inversión vs. ventas, semana a semana</h2>
@@ -89,18 +101,6 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
       <Embudo m={mes} />
       {n.atribucion ? <Atribucion a={n.atribucion} desde={n.cobertura.setter?.desde ?? null} jwt={jwt} /> : null}
 
-      <Pipeline
-        n={n}
-        mes={{ inicio: mes.inicio, fin: mes.fin, nombre: nombreMes(mes.inicio) }}
-        ventas={ventasLocales.ventas}
-        etapas={ventasLocales.etapas}
-        clientes={clientes}
-        editable={!!jwt}
-        alMover={ventasLocales.mover}
-        alRegistrar={() => abrirForm()}
-        alEditar={(v) => abrirForm(v)}
-        alBorrar={ventasLocales.borrarVenta}
-      />
       <Utm ventas={ventasLocales.ventas} alCompletar={(v) => abrirForm(v)} />
       <VentaManualForm
         abierto={form.abierto}
@@ -117,12 +117,6 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
       <Agendas n={n} />
     </div>
   );
-}
-
-function frescura(iso: string | undefined | null) {
-  if (!iso) return "mal";
-  const horas = (Date.now() - new Date(iso).getTime()) / 3_600_000;
-  return horas < 30 ? "bien" : horas < 72 ? "ojo" : "mal";
 }
 
 function Kpis({ m, previo }: { m: PeriodoNegocio; previo: PeriodoNegocio | null }) {
@@ -298,7 +292,8 @@ function EditorMetas({ mes, metas, jwt, alGuardar, alCancelar }: {
 }
 
 function Pendientes({ n }: { n: DatosNegocio }) {
-  const conflictos = n.conciliacion.filter((c) => !c.ok).length;
+  // Sin el sheet no hay contra qué comparar: todas las de GHL saldrían como "no cuadran".
+  const conflictos = n.cobertura.setter ? n.conciliacion.filter((c) => !c.ok).length : 0;
   const total = n.origen_agendas.reduce((s, o) => s + o.n, 0);
   const sinOrigen = n.origen_agendas.find((o) => o.nombre === "Sin UTM")?.n ?? 0;
   const sinFuente = n.llamadas.filter((l) => !l.fuente).length;
@@ -309,7 +304,7 @@ function Pendientes({ n }: { n: DatosNegocio }) {
     conflictos ? { n: conflictos, t: "ventas no cuadran entre GHL y el sheet", a: "#conciliacion" } : null,
     sinPieza ? { n: sinPieza, t: "ventas sin link de la pieza que las trajo", a: "#atribucion" } : null,
     sinFuente ? { n: sinFuente, t: "llamadas sin fuente anotada", a: "#llamadas" } : null,
-    total && sinOrigen / total > 0.3 ? { n: sinOrigen, t: `de ${num(total)} agendas sin UTM`, a: "#agendas" } : null,
+    total && sinOrigen / total > 0.3 ? { n: sinOrigen, t: `de ${num(total)} agendas sin origen`, a: "#agendas" } : null,
   ].filter(Boolean) as { n: number; t: string; a: string }[];
   if (!items.length) return null;
   return (
@@ -329,7 +324,12 @@ function irA(selector: string) {
   const el = document.querySelector<HTMLElement>(selector);
   if (!el) return;
   if (el instanceof HTMLDetailsElement) el.open = true;
-  el.scrollIntoView({ behavior: "smooth", block: "start" });
+  const quieto = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ behavior: quieto ? "auto" : "smooth", block: "start" });
+  // El teclado sigue desde la sección, no desde el enlace que quedó arriba.
+  const destino = el.querySelector<HTMLElement>("summary") ?? el;
+  if (destino === el) el.tabIndex = -1;
+  destino.focus({ preventScroll: true });
 }
 
 /** Monto con los que faltan anotados al lado: un monto vacio no suma cero. */
@@ -462,12 +462,13 @@ function TarjetaVenta({ x, rango, jwt }: { x: AtribucionVentas["por_pieza"][numb
   );
 }
 
+/** Solo pasos del sheet: comparten registro, así que comparten escala. Las agendas las cuenta
+ *  GHL (oportunidades nuevas del mes) y van aparte: juntas parecían el 100 % del embudo. */
 function Embudo({ m }: { m: PeriodoNegocio }) {
   const pasos = [
-    { nombre: "Agendaron llamada", v: m.agendas },
     // Solo las que tienen asistencia anotada: una llamada de mañana, o una sin
     // anotar, todavía no es una llamada hecha ni una inasistencia.
-    { nombre: "Llamadas hechas", v: m.llamadas_con_resultado },
+    { nombre: "Llamadas con resultado", v: m.llamadas_con_resultado },
     { nombre: "Se presentaron", v: m.asistieron },
     { nombre: "Compraron", v: m.ventas },
   ];
@@ -475,13 +476,13 @@ function Embudo({ m }: { m: PeriodoNegocio }) {
   const pendientes = m.llamadas !== null && m.llamadas_con_resultado !== null ? m.llamadas - m.llamadas_con_resultado : 0;
   return (
     <section>
-      <h2 className="sec-titulo">De la agenda a la venta · {nombreMes(m.inicio)}</h2>
+      <h2 className="sec-titulo">De la llamada a la venta · {nombreMes(m.inicio)}</h2>
       <div className="card neg-embudo">
-        {pasos.map((p, k) => {
+        {m.llamadas === null ? (
+          <p className="neg-embudo-nota">El sheet del setter no tiene datos de este mes.</p>
+        ) : pasos.map((p, k) => {
           const prev = k > 0 ? pasos[k - 1].v : null;
-          // Solo entre pasos del mismo registro: agendas (GHL) y llamadas (setter)
-          // se cuentan distinto y su cociente no es una tasa real.
-          const tasa = k >= 2 && p.v !== null && prev ? (p.v / prev) * 100 : null;
+          const tasa = p.v !== null && prev ? (p.v / prev) * 100 : null;
           return (
             <div className="neg-paso" key={p.nombre}>
               <div className="neg-paso-nombre">{p.nombre}</div>
@@ -493,8 +494,19 @@ function Embudo({ m }: { m: PeriodoNegocio }) {
             </div>
           );
         })}
+        {m.agendas !== null ? (
+          <p className="neg-embudo-nota neg-embudo-aparte">
+            <strong className="num">{num(m.agendas)}</strong> {m.agendas === 1 ? "agenda nueva" : "agendas nuevas"} en GHL este mes. Van aparte: una
+            agenda puede tener su llamada otro mes, o ninguna.
+          </p>
+        ) : null}
       </div>
-      {pendientes > 0 ? <Base>{num(pendientes)} llamadas más están agendadas o sin resultado anotado en el sheet.</Base> : null}
+      {m.llamadas !== null ? (
+        <Base>
+          Según el sheet del setter. Cada porcentaje es sobre el paso anterior.
+          {pendientes > 0 ? ` ${pendientes === 1 ? "1 llamada más está agendada" : `${num(pendientes)} llamadas más están agendadas`} o sin asistencia anotada.` : ""}
+        </Base>
+      ) : null}
     </section>
   );
 }
@@ -542,7 +554,7 @@ function Semanas({ semanas }: { semanas: PeriodoNegocio[] }) {
 function Conciliacion({ n }: { n: DatosNegocio }) {
   const revisar = n.conciliacion.filter((c) => !c.ok);
   const ok = n.conciliacion.length - revisar.length;
-  if (!n.conciliacion.length) return null;
+  if (!n.conciliacion.length || !n.cobertura.setter) return null;
   if (!revisar.length) {
     return (
       <section id="conciliacion">
@@ -685,9 +697,14 @@ function Plegable({ id, titulo, resumen, children }: { id: string; titulo: strin
   );
 }
 
+/** Filas de la tabla. La lista completa la usa el pipeline; aquí se miran las últimas. */
+const TOPE_AGENDAS = 40;
+
 function Agendas({ n }: { n: DatosNegocio }) {
+  const total = n.agendas_recientes.length;
+  const ultimas = n.agendas_recientes.slice(0, TOPE_AGENDAS);
   return (
-    <Plegable id="agendas" titulo="Últimas agendas" resumen={`${num(n.agendas_recientes.length)} más recientes en GHL`}>
+    <Plegable id="agendas" titulo="Últimas agendas" resumen={total > ultimas.length ? `${num(ultimas.length)} más recientes de ${num(total)} en GHL` : `${num(total)} en GHL`}>
       <div className="tabla-caja">
         <table>
           <thead>
@@ -700,7 +717,7 @@ function Agendas({ n }: { n: DatosNegocio }) {
             </tr>
           </thead>
           <tbody>
-            {n.agendas_recientes.map((a, k) => (
+            {ultimas.map((a, k) => (
               <tr key={`${a.creado}-${k}`}>
                 <td>{diaMes(a.creado)}</td>
                 <td>{a.nombre ?? NADA}</td>

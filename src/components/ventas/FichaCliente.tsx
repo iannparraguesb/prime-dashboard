@@ -151,7 +151,7 @@ export function FichaCliente({
             <h2 id="ficha-nombre">{c.nombre}</h2>
             <div className="ficha-sub">
               {c.origen ? <span>{c.origen}</span> : null}
-              {c.fecha ? <span>Último contacto {dia(c.fecha)}</span> : null}
+              {c.fecha ? <span>{c.fecha > n.hoy ? "Llamada agendada para el" : "Último contacto"} {dia(c.fecha)}</span> : null}
             </div>
           </div>
           <button className="ficha-cerrar" onClick={cerrar} aria-label="Cerrar ficha" data-foco-inicial>
@@ -168,6 +168,7 @@ export function FichaCliente({
               </select>
             </label>
             {etapa && c.detalle ? <p>{c.detalle}</p> : null}
+            <p>Cambiar la etapa queda solo en este navegador.{c.etapa !== c.etapa_fuente ? ` En el sheet o GHL: ${ETAPAS.find((e) => e.v === c.etapa_fuente)?.t}.` : ""}</p>
           </div>
 
           <dl className="ficha-cifras">
@@ -254,9 +255,9 @@ export function FichaCliente({
                 ))}
               </ol>
             ) : (
-              <p className="ficha-vacio">Sin llamadas ni agendas recientes con este nombre.</p>
+              <p className="ficha-vacio">Sin llamadas ni agendas con este nombre.</p>
             )}
-            <p className="ficha-fuente">Del sheet del setter y de las últimas agendas de GHL. Se corrige en la fuente.</p>
+            <p className="ficha-fuente">Del sheet del setter y de las agendas de GHL. Se corrige en la fuente.</p>
           </section>
         </div>
       </div>
@@ -337,10 +338,11 @@ function Notas({ c, clientes, puede }: { c: Cliente; clientes: Clientes; puede: 
                   porQuitar === x.id ? (
                     <span className="ficha-quitar">
                       <button type="button" onClick={() => void quitar(x.id)}>Quitar</button>
-                      <button type="button" onClick={() => setPorQuitar(null)}>No</button>
+                      {/* El foco va a la opción segura y, al cancelar, vuelve al botón (NCE-063). */}
+                      <button type="button" autoFocus onClick={() => { setPorQuitar(null); window.requestAnimationFrame(() => document.getElementById(`quitar-nota-${x.id}`)?.focus()); }}>No</button>
                     </span>
                   ) : (
-                    <button type="button" className="ficha-quitar-btn" onClick={() => setPorQuitar(x.id)} aria-label="Quitar nota">Quitar</button>
+                    <button type="button" id={`quitar-nota-${x.id}`} className="ficha-quitar-btn" onClick={() => setPorQuitar(x.id)} aria-label="Quitar nota">Quitar</button>
                   )
                 ) : null}
               </div>
