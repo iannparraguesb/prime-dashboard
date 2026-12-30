@@ -14,14 +14,15 @@ export function conTiempos(res, fn) {
   return almacen.run(t, fn);
 }
 
-/** Mide una promesa dentro de su fase. Devuelve la misma promesa. */
-export function fase(nombre, promesa) {
+/** Mide una promesa dentro de su fase. Devuelve la misma promesa. `cuenta` en false
+ *  suma el tiempo sin sumar otra operacion (leer el cuerpo de una respuesta). */
+export function fase(nombre, promesa, cuenta = true) {
   const t = almacen.getStore();
   if (!t) return promesa;
   let f = t.fases.get(nombre);
   if (!f) t.fases.set(nombre, f = { abiertas: 0, desde: 0, total: 0, n: 0 });
   if (f.abiertas++ === 0) f.desde = performance.now();
-  f.n++;
+  if (cuenta) f.n++;
   const cerrar = () => { if (--f.abiertas === 0) f.total += performance.now() - f.desde; };
   promesa.then(cerrar, cerrar);
   return promesa;

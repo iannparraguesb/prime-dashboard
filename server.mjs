@@ -108,17 +108,13 @@ const MAX_FILAS = 10000;
 
 /** Trae una tabla o vista completa, paginando por Range para no depender del
  *  limite de filas que tenga configurado el proyecto. */
-function traer(recurso, consulta = "select=*", jwt = null) {
-  return fase("consultas", leerTodo(recurso, consulta, jwt));
-}
-
-async function leerTodo(recurso, consulta, jwt) {
+async function traer(recurso, consulta = "select=*", jwt = null) {
   const orden = { cuenta:"id", cuenta_metrica:"cuenta_id,fecha_snapshot,fuente", pieza:"post_id", pieza_metrica:"post_id,fecha_snapshot,fuente", v_pieza_ultima:"post_id", pieza_pilar:"post_id,pilar", config:"clave", v_pieza_ranking:"post_id", v_base_formato:"cuenta_id,formato", v_pilar_rendimiento:"pilar", v_efecto_palabra_clave:"pide_palabra_clave", audiencia_snapshot:"fecha_snapshot,corte,clave", historia:"historia_id", historia_metrica:"historia_id,fecha_snapshot", v_anuncio:"ad_id", v_campana:"campana,moneda", usuario:"id", negocio_gasto_diario:"fecha,campana_id", negocio_dolar:"mes", negocio_agenda:"id", negocio_lead:"id", negocio_llamada:"id", negocio_carga:"fuente", meta_mensual:"mes,metrica", cliente_ficha:"clave", cliente_nota:"creado_en.desc,id" };
   if (!consulta.includes("order=") && orden[recurso]) consulta += `&order=${orden[recurso]}`;
   const filas = [];
   for (let desde = 0; desde < MAX_FILAS; desde += PAGINA) {
     const url = `${SUPABASE_URL}/rest/v1/${recurso}?${consulta}`;
-    const r = await fetch(url, {
+    const r = await fase("consultas", fetch(url, {
       signal: AbortSignal.timeout(12000),
       headers: {
         apikey: SUPABASE_ANON_KEY,
@@ -128,12 +124,12 @@ async function leerTodo(recurso, consulta, jwt) {
         accept: "application/json",
         range: `${desde}-${desde + PAGINA - 1}`,
       },
-    });
+    }));
     if (!r.ok) {
       const cuerpo = await r.text();
       throw new Error(`${recurso}: HTTP ${r.status} — ${cuerpo.slice(0, 300)}`);
     }
-    const lote = await r.json();
+    const lote = await fase("consultas", r.json(), false);
     filas.push(...lote);
     if (lote.length < PAGINA) return filas;
   }
