@@ -1,0 +1,44 @@
+name: Aplicar migraciones (Supabase)
+# Al llegar una migración a main, la aplica en la base y la anota. Nadie pega SQL a mano.
+# Guía y puesta en marcha: docs/migraciones.md.
+#
+# Decide por ESTADO, no por el evento: cada corrida aplica todo lo que no esté anotado en
+# private.migracion_aplicada. Si una corrida en espera es reemplazada por otra más nueva
+# (así funciona `concurrency`), la nueva aplica lo mismo: no se pierde nada (NCE-014).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - "scripts/migrar.mjs"
+      - ".github/workflows/migraciones.yml"
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "plan = solo muestra lo pendiente, sin cambiar nada"
+        type: choice
+        options: [plan, aplicar]
+        default: plan
+permissions:
+  contents: read
+concurrency:
+  # "plan" solo lee y va en su propio grupo: así nunca reemplaza a una corrida que aplica.
+  group: migraciones-${{ github.event_name == 'workflow_dispatch' && inputs.modo == 'plan' && 'plan' || 'aplicar' }}
+  cancel-in-progress: false
+jobs:
+  migrar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Cliente de Postgres
+        run: command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
+      - name: Migraciones pendientes
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          MODO: ${{ github.event_name == 'workflow_dispatch' && inputs.modo || 'aplicar' }}
+        run: |
+          if [ "$MODO" = "plan" ]; then node scripts/migrar.mjs --plan; else node scripts/migrar.mjs; fi

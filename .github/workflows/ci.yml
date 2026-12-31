@@ -17,3 +17,24 @@ jobs:
       - run: python3 -m unittest discover -s ingesta/pruebas
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
+  # El aplicador de migraciones corre DDL en produccion: se prueba de punta a punta, con psql
+  # de verdad, contra un Postgres desechable.
+  migrador:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: prueba
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
+      - run: node pruebas/migrar-psql.e2e.mjs
+        env:
+          PRUEBA_DB_URL: postgresql://postgres:prueba@localhost:5432/postgres

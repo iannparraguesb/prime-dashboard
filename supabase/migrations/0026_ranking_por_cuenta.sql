@@ -25,8 +25,9 @@
 -- forma esperada, la migracion se detiene sin cambiar nada. Antes de confirmar compara
 -- todas las filas de antes y despues, y si una sola difiere, deshace todo.
 
--- Como aplicarla: SOLA, en el editor SQL de Supabase (si la herramienta ya abrio una
--- transaccion y consulto algo, el `begin isolation level` de abajo falla sin cambiar nada).
+-- Como se aplica: sola, en su propia sesion. Asi la corre scripts/migrar.mjs al llegar a main.
+-- A mano tambien va sola en el editor SQL (si la herramienta ya abrio una transaccion y
+-- consulto algo, el `begin isolation level` de abajo falla sin cambiar nada).
 
 begin isolation level repeatable read;
 -- Reemplazar la vista pide un bloqueo exclusivo. Si hay lecturas lentas en curso, se

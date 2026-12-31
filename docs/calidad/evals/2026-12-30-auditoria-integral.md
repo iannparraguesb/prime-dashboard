@@ -139,9 +139,10 @@ Encontrado al integrar, fuera de la evaluación: Ventas visible en el menú para
 
 1. **Cerrar el hallazgo crítico de seguridad** (NCE-053) y una limpieza asociada. Las dos tareas se entregaron al
    dueño por fuera del repo, que es público; se documentan acá cuando estén hechas.
-2. **Aplicar las migraciones** 0023, 0025 y 0026 (la 0026 sola, en el editor SQL). El código funciona sin ellas:
-   sin la 0023 no aparece "Llamadas sin resultado", sin la 0025 quitar el acceso responde 503 y sin la 0026
-   Dashboard y Publicaciones siguen lentos.
+2. **Comprobar las migraciones** 0023 y 0026. Desde el 2026-12-30 se aplican solas al llegar a `main`
+   (`docs/migraciones.md`; la 0025 ya se aplicó así). Hay que mirar que la corrida "Aplicar migraciones (Supabase)"
+   del merge quede en verde. El código funciona sin ellas: sin la 0023 no aparece "Llamadas sin resultado" y sin la
+   0026 Dashboard y Publicaciones siguen lentos.
 3. **Activar la sincronización** siguiendo `docs/tiempo-real-ventas.md`: token de GitHub, variables en Vercel,
    secreto en Vault y reloj, Apps Script en el sheet y workflow en GHL.
 

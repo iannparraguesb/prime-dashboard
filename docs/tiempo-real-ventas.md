@@ -38,11 +38,12 @@ El orden importa: cada paso usa el anterior.
 
 1. **Mergear a `main`** y esperar el deploy de Vercel.
 
-2. **Aplicar la migración** `supabase/migrations/0023_vigia_llamadas.sql` en el editor SQL de Supabase. Sin ella todo
-   funciona, menos la sección "Llamadas sin resultado".
-
-   Después, en una consulta aparte y sola, aplica `supabase/migrations/0026_ranking_por_cuenta.sql`. Hace rápidas las
-   pestañas Dashboard y Publicaciones. No cambia ningún dato, y el panel funciona con o sin ella.
+2. **Comprobar las migraciones.** Se aplican solas al mergear (`docs/migraciones.md`): en GitHub → Actions → "Aplicar
+   migraciones (Supabase)", la corrida de este merge tiene que estar en verde y nombrar la 0023 y la 0026. No hay
+   que pegar nada en Supabase.
+   - `0023_vigia_llamadas.sql`: sin ella todo funciona, menos la sección "Llamadas sin resultado".
+   - `0026_ranking_por_cuenta.sql`: hace rápidas las pestañas Dashboard y Publicaciones. No cambia ningún dato. Si
+     la corrida dice que la vista "no tiene la forma esperada", no cambió nada y el panel sigue funcionando, más lento.
 
 3. **Crear el token de GitHub.** GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token.
    - Repository access: solo `iannparraguesb/prime-dashboard`.
