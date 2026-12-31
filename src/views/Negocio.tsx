@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SinDatosSeccion } from "../components/states";
 import { Badge, Base, Delta, NOMBRE_FORMATO, num, pct, NADA, haceCuanto } from "../components/ui";
 import { GraficoBarras } from "../components/GraficoBarras";
@@ -7,6 +7,7 @@ import { METRICAS_META, ritmoMeta, enviarMeta, type Meta, type MetricaMeta } fro
 import { enviarIdea } from "../lib/ideas";
 import { useVentasLocales, type VentaManual } from "../lib/ventas";
 import { useClientes } from "../lib/clientes";
+import { Frescura } from "../components/ventas/Frescura";
 import { Pipeline } from "../components/ventas/Pipeline";
 import { Utm } from "../components/ventas/Utm";
 import { VentaManualForm } from "../components/ventas/VentaManualForm";
@@ -28,7 +29,14 @@ const diaMes = (iso: string) => `${Number(iso.slice(8, 10))} ${MES_CORTO[Number(
 const COLOR_GASTO = "#5a8fd6";
 const COLOR_VENTA = "#c67c0e";
 
-export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null; recargar: () => void }) {
+/** Una cantidad con su palabra: "1 venta", "3 ventas". */
+const cuantas = (n: number, una: string, varias: string) => `${num(n)} ${n === 1 ? una : varias}`;
+
+export function Negocio({ d, jwt, comprobado = null, recargar }: {
+  d: Analisis; jwt: string | null; recargar: () => void;
+  /** Última vez que se comprobó que estos datos son los más nuevos. */
+  comprobado?: Date | null;
+}) {
   const n = d.negocio;
   const [mesSel, setMesSel] = useState<string | null>(null);
   const ventasLocales = useVentasLocales();
@@ -37,6 +45,7 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
 
   const abrirForm = (inicial: VentaManual | null = null) => setForm({ abierto: true, inicial });
   const cerrarForm = () => setForm((f) => ({ ...f, abierto: false }));
+  const [anuncio, setAnuncio] = useState<{ texto: string } | null>(null);
 
   if (!n || !n.meses.length) {
     return <SinDatosSeccion titulo="Todavía no hay datos del negocio" porque="Aparecerán apenas se carguen las ventas, las agendas y la inversión en anuncios." />;
@@ -57,14 +66,26 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
             </button>
           ))}
         </div>
-        <span className="frescura-pill" data-tono={frescura(n.cobertura.ghl?.cargado_en)}>
-          Ventas actualizadas {haceCuanto(n.cobertura.ghl?.cargado_en ?? n.cobertura.meta?.cargado_en)}
-        </span>
       </div>
+      <Frescura cobertura={n.cobertura} comprobado={comprobado} recargar={recargar} />
 
       <Kpis m={mes} previo={previo} />
-      <Metas n={n} m={mes} jwt={jwt} recargar={recargar} />
       <Pendientes n={n} />
+      <Pipeline
+        n={n}
+        mes={{ inicio: mes.inicio, fin: mes.fin, nombre: nombreMes(mes.inicio) }}
+        ventas={ventasLocales.ventas}
+        etapas={ventasLocales.etapas}
+        bases={ventasLocales.bases}
+        clientes={clientes}
+        editable={!!jwt}
+        anuncio={anuncio}
+        alMover={ventasLocales.mover}
+        alRegistrar={() => abrirForm()}
+        alEditar={(v) => abrirForm(v)}
+        alBorrar={ventasLocales.borrarVenta}
+      />
+      <Metas n={n} m={mes} jwt={jwt} recargar={recargar} />
 
       <section>
         <h2 className="sec-titulo">Inversión vs. ventas, semana a semana</h2>
@@ -89,39 +110,27 @@ export function Negocio({ d, jwt, recargar }: { d: Analisis; jwt: string | null;
       <Embudo m={mes} />
       {n.atribucion ? <Atribucion a={n.atribucion} desde={n.cobertura.setter?.desde ?? null} jwt={jwt} /> : null}
 
-      <Pipeline
-        n={n}
-        mes={{ inicio: mes.inicio, fin: mes.fin, nombre: nombreMes(mes.inicio) }}
-        ventas={ventasLocales.ventas}
-        etapas={ventasLocales.etapas}
-        clientes={clientes}
-        editable={!!jwt}
-        alMover={ventasLocales.mover}
-        alRegistrar={() => abrirForm()}
-        alEditar={(v) => abrirForm(v)}
-        alBorrar={ventasLocales.borrarVenta}
-      />
       <Utm ventas={ventasLocales.ventas} alCompletar={(v) => abrirForm(v)} />
-      <VentaManualForm
-        abierto={form.abierto}
-        inicial={form.inicial}
-        dolar={n.dolar}
-        alCerrar={cerrarForm}
-        alGuardar={(v) => { ventasLocales.guardarVenta(v); cerrarForm(); }}
-      />
+      {form.abierto ? (
+        <VentaManualForm
+          inicial={form.inicial}
+          dolar={n.dolar}
+          alCerrar={cerrarForm}
+          alGuardar={(v) => {
+            ventasLocales.guardarVenta(v);
+            cerrarForm();
+            setAnuncio({ texto: `Venta de ${v.cliente} guardada en este navegador.` });
+          }}
+        />
+      ) : null}
 
       <Semanas semanas={n.semanas} />
       <Conciliacion n={n} />
+      <SinResultado c={n.citas} />
       <Llamadas n={n} m={mes} />
       <Agendas n={n} />
     </div>
   );
-}
-
-function frescura(iso: string | undefined | null) {
-  if (!iso) return "mal";
-  const horas = (Date.now() - new Date(iso).getTime()) / 3_600_000;
-  return horas < 30 ? "bien" : horas < 72 ? "ojo" : "mal";
 }
 
 function Kpis({ m, previo }: { m: PeriodoNegocio; previo: PeriodoNegocio | null }) {
@@ -165,7 +174,7 @@ const valorMeta = (k: MetricaMeta, v: number) => (METRICAS_META[k].usd ? usd(v) 
 function Metas({ n, m, jwt, recargar }: { n: DatosNegocio; m: PeriodoNegocio; jwt: string | null; recargar: () => void }) {
   const [editando, setEditando] = useState(false);
   if (n.metas === null) {
-    return <Base>Las metas mensuales necesitan la migración 0015_metas_mensuales.sql aplicada en Supabase.</Base>;
+    return <Base>Las metas mensuales todavía no están habilitadas en este panel. Avísale a quien lo mantiene.</Base>;
   }
   const delMes = n.metas.filter((x) => x.mes === m.inicio).sort((a, b) => METRICAS.indexOf(a.metrica) - METRICAS.indexOf(b.metrica));
   const { dia, dias, cerrado } = ritmoMeta(0, 1, m.inicio, n.hoy);
@@ -173,30 +182,28 @@ function Metas({ n, m, jwt, recargar }: { n: DatosNegocio; m: PeriodoNegocio; jw
     <EditorMetas mes={m.inicio} metas={delMes} jwt={jwt} alGuardar={() => { setEditando(false); recargar(); }} alCancelar={() => setEditando(false)} />
   ) : null;
 
-  if (!delMes.length) {
-    return (
-      <section id="metas">
-        {editor ?? (
-          <div className="card metas-vacio">
-            <span>Sin metas para {nombreMes(m.inicio)}.</span>
-            <button className="btn" onClick={() => setEditando(true)}>Definir metas</button>
-          </div>
-        )}
-      </section>
-    );
-  }
-
+  // Con o sin metas, el editor ocupa el mismo lugar del árbol: si llegan las primeras del mes
+  // desde otra sesión, no se vuelve a montar ni pierde lo escrito.
   return (
     <section id="metas">
-      <div className="metas-cabecera">
-        <h2 className="sec-titulo">Metas de {nombreMes(m.inicio)}</h2>
-        <span className="metas-dia">{cerrado ? "Mes cerrado" : `Día ${dia} de ${dias} · ${pct((dia / dias) * 100, 0)} del mes`}</span>
-        {!editando ? <button className="btn" onClick={() => setEditando(true)}>Editar metas</button> : null}
-      </div>
+      {delMes.length ? (
+        <div className="metas-cabecera">
+          <h2 className="sec-titulo">Metas de {nombreMes(m.inicio)}</h2>
+          <span className="metas-dia">{cerrado ? "Mes cerrado" : `Día ${dia} de ${dias} · ${pct((dia / dias) * 100, 0)} del mes`}</span>
+          {!editando ? <button className="btn" onClick={() => setEditando(true)}>Editar metas</button> : null}
+        </div>
+      ) : null}
       {editor}
-      <div className="metas-grilla">
-        {delMes.map((meta) => <MetaItem key={meta.metrica} meta={meta} actual={m[meta.metrica]} hoy={n.hoy} />)}
-      </div>
+      {delMes.length ? (
+        <div className="metas-grilla">
+          {delMes.map((meta) => <MetaItem key={meta.metrica} meta={meta} actual={m[meta.metrica]} hoy={n.hoy} />)}
+        </div>
+      ) : !editando ? (
+        <div className="card metas-vacio">
+          <span>Sin metas para {nombreMes(m.inicio)}.</span>
+          <button className="btn" onClick={() => setEditando(true)}>Definir metas</button>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -239,9 +246,17 @@ function MetaItem({ meta, actual, hoy }: { meta: Meta; actual: Numerico; hoy: st
 function EditorMetas({ mes, metas, jwt, alGuardar, alCancelar }: {
   mes: string; metas: Meta[]; jwt: string | null; alGuardar: () => void; alCancelar: () => void;
 }) {
-  const [valores, setValores] = useState<Record<MetricaMeta, string>>(
-    () => Object.fromEntries(METRICAS.map((k) => [k, String(metas.find((x) => x.metrica === k)?.objetivo ?? "")])) as Record<MetricaMeta, string>,
-  );
+  const guardadas = Object.fromEntries(METRICAS.map((k) => [k, String(metas.find((x) => x.metrica === k)?.objetivo ?? "")])) as Record<MetricaMeta, string>;
+  const [valores, setValores] = useState(guardadas);
+  // Si las metas cambian por fuera, los campos sin tocar toman el valor nuevo: vacíos, "Guardar"
+  // borraría la meta que otra persona acaba de poner. Lo que se está escribiendo se queda.
+  const base = useRef(guardadas);
+  const firma = JSON.stringify(guardadas);
+  useEffect(() => {
+    const antes = base.current, ahora = JSON.parse(firma) as Record<MetricaMeta, string>;
+    base.current = ahora;
+    setValores((v) => Object.fromEntries(METRICAS.map((k) => [k, v[k] === antes[k] ? ahora[k] : v[k]])) as Record<MetricaMeta, string>);
+  }, [firma]);
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -297,16 +312,19 @@ function EditorMetas({ mes, metas, jwt, alGuardar, alCancelar }: {
 }
 
 function Pendientes({ n }: { n: DatosNegocio }) {
-  const conflictos = n.conciliacion.filter((c) => !c.ok).length;
+  // Sin el sheet no hay contra qué comparar: todas las de GHL saldrían como "no cuadran".
+  const conflictos = n.cobertura.setter ? n.conciliacion.filter((c) => !c.ok).length : 0;
   const total = n.origen_agendas.reduce((s, o) => s + o.n, 0);
   const sinOrigen = n.origen_agendas.find((o) => o.nombre === "Sin UTM")?.n ?? 0;
   const sinFuente = n.llamadas.filter((l) => !l.fuente).length;
   const sinPieza = n.atribucion ? n.atribucion.cobertura.ventas - n.atribucion.cobertura.con_pieza : 0;
+  const sinResultado = n.citas?.sin_resultado.length ?? 0;
   const items = [
-    conflictos ? { n: conflictos, t: "ventas no cuadran entre GHL y el sheet", a: "#conciliacion" } : null,
-    sinPieza ? { n: sinPieza, t: "ventas sin link de la pieza que las trajo", a: "#atribucion" } : null,
-    sinFuente ? { n: sinFuente, t: "llamadas sin fuente anotada", a: "#llamadas" } : null,
-    total && sinOrigen / total > 0.3 ? { n: sinOrigen, t: `de ${num(total)} agendas sin UTM`, a: "#agendas" } : null,
+    sinResultado ? { n: sinResultado, t: sinResultado === 1 ? "llamada pasó y nadie anotó el resultado" : "llamadas pasaron y nadie anotó el resultado", a: "#sin-resultado" } : null,
+    conflictos ? { n: conflictos, t: `${conflictos === 1 ? "venta no cuadra" : "ventas no cuadran"} entre GHL y el sheet`, a: "#conciliacion" } : null,
+    sinPieza ? { n: sinPieza, t: sinPieza === 1 ? "venta sin link de la pieza que la trajo" : "ventas sin link de la pieza que las trajo", a: "#atribucion" } : null,
+    sinFuente ? { n: sinFuente, t: `${sinFuente === 1 ? "llamada" : "llamadas"} sin fuente anotada`, a: "#llamadas" } : null,
+    total && sinOrigen / total > 0.3 ? { n: sinOrigen, t: `de ${num(total)} agendas sin origen`, a: "#agendas" } : null,
   ].filter(Boolean) as { n: number; t: string; a: string }[];
   if (!items.length) return null;
   return (
@@ -326,7 +344,12 @@ function irA(selector: string) {
   const el = document.querySelector<HTMLElement>(selector);
   if (!el) return;
   if (el instanceof HTMLDetailsElement) el.open = true;
-  el.scrollIntoView({ behavior: "smooth", block: "start" });
+  const quieto = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ behavior: quieto ? "auto" : "smooth", block: "start" });
+  // El teclado sigue desde la sección, no desde el enlace que quedó arriba.
+  const destino = el.querySelector<HTMLElement>("summary") ?? el;
+  if (destino === el) el.tabIndex = -1;
+  destino.focus({ preventScroll: true });
 }
 
 /** Monto con los que faltan anotados al lado: un monto vacio no suma cero. */
@@ -459,12 +482,13 @@ function TarjetaVenta({ x, rango, jwt }: { x: AtribucionVentas["por_pieza"][numb
   );
 }
 
+/** Solo pasos del sheet: comparten registro, así que comparten escala. Las agendas las cuenta
+ *  GHL (oportunidades nuevas del mes) y van aparte: juntas parecían el 100 % del embudo. */
 function Embudo({ m }: { m: PeriodoNegocio }) {
   const pasos = [
-    { nombre: "Agendaron llamada", v: m.agendas },
     // Solo las que tienen asistencia anotada: una llamada de mañana, o una sin
     // anotar, todavía no es una llamada hecha ni una inasistencia.
-    { nombre: "Llamadas hechas", v: m.llamadas_con_resultado },
+    { nombre: "Llamadas con resultado", v: m.llamadas_con_resultado },
     { nombre: "Se presentaron", v: m.asistieron },
     { nombre: "Compraron", v: m.ventas },
   ];
@@ -472,13 +496,13 @@ function Embudo({ m }: { m: PeriodoNegocio }) {
   const pendientes = m.llamadas !== null && m.llamadas_con_resultado !== null ? m.llamadas - m.llamadas_con_resultado : 0;
   return (
     <section>
-      <h2 className="sec-titulo">De la agenda a la venta · {nombreMes(m.inicio)}</h2>
+      <h2 className="sec-titulo">De la llamada a la venta · {nombreMes(m.inicio)}</h2>
       <div className="card neg-embudo">
-        {pasos.map((p, k) => {
+        {m.llamadas === null ? (
+          <p className="neg-embudo-nota">El sheet del setter no tiene datos de este mes.</p>
+        ) : pasos.map((p, k) => {
           const prev = k > 0 ? pasos[k - 1].v : null;
-          // Solo entre pasos del mismo registro: agendas (GHL) y llamadas (setter)
-          // se cuentan distinto y su cociente no es una tasa real.
-          const tasa = k >= 2 && p.v !== null && prev ? (p.v / prev) * 100 : null;
+          const tasa = p.v !== null && prev ? (p.v / prev) * 100 : null;
           return (
             <div className="neg-paso" key={p.nombre}>
               <div className="neg-paso-nombre">{p.nombre}</div>
@@ -490,8 +514,19 @@ function Embudo({ m }: { m: PeriodoNegocio }) {
             </div>
           );
         })}
+        {m.agendas !== null ? (
+          <p className="neg-embudo-nota neg-embudo-aparte">
+            <strong className="num">{num(m.agendas)}</strong> {m.agendas === 1 ? "agenda nueva" : "agendas nuevas"} en GHL este mes. Van aparte: una
+            agenda puede tener su llamada otro mes, o ninguna.
+          </p>
+        ) : null}
       </div>
-      {pendientes > 0 ? <Base>{num(pendientes)} llamadas más están agendadas o sin resultado anotado en el sheet.</Base> : null}
+      {m.llamadas !== null ? (
+        <Base>
+          Según el sheet del setter. Cada porcentaje es sobre el paso anterior.
+          {pendientes > 0 ? ` ${pendientes === 1 ? "1 llamada más está agendada" : `${num(pendientes)} llamadas más están agendadas`} o sin asistencia anotada.` : ""}
+        </Base>
+      ) : null}
     </section>
   );
 }
@@ -539,12 +574,12 @@ function Semanas({ semanas }: { semanas: PeriodoNegocio[] }) {
 function Conciliacion({ n }: { n: DatosNegocio }) {
   const revisar = n.conciliacion.filter((c) => !c.ok);
   const ok = n.conciliacion.length - revisar.length;
-  if (!n.conciliacion.length) return null;
+  if (!n.conciliacion.length || !n.cobertura.setter) return null;
   if (!revisar.length) {
     return (
       <section id="conciliacion">
         <h2 className="sec-titulo">Ventas por confirmar</h2>
-        <p className="neg-aviso">Las {num(ok)} ventas coinciden entre GHL y el sheet.</p>
+        <p className="neg-aviso">{ok === 1 ? "La única venta coincide" : `Las ${num(ok)} ventas coinciden`} entre GHL y el sheet.</p>
       </section>
     );
   }
@@ -552,7 +587,7 @@ function Conciliacion({ n }: { n: DatosNegocio }) {
   for (const c of revisar) acciones.set(textoAccion(c.estado), (acciones.get(textoAccion(c.estado)) ?? 0) + 1);
   const resumen = [...acciones].sort((x, y) => y[1] - x[1]).map(([t, k]) => `${t}: ${num(k)}`).join(" · ");
   return (
-    <Plegable id="conciliacion" titulo={`${num(revisar.length)} ventas por confirmar`} resumen={resumen}>
+    <Plegable id="conciliacion" titulo={`${cuantas(revisar.length, "venta", "ventas")} por confirmar`} resumen={resumen}>
       <div className="tabla-caja">
         <table>
           <thead>
@@ -575,7 +610,7 @@ function Conciliacion({ n }: { n: DatosNegocio }) {
           </tbody>
         </table>
       </div>
-      {ok ? <Base>{num(ok)} ventas ya coinciden entre GHL y el sheet.</Base> : null}
+      {ok ? <Base>{cuantas(ok, "venta ya coincide", "ventas ya coinciden")} entre GHL y el sheet.</Base> : null}
     </Plegable>
   );
 }
@@ -597,7 +632,7 @@ function Llamadas({ n, m }: { n: DatosNegocio; m: PeriodoNegocio }) {
     <Plegable
       id="llamadas"
       titulo={`Llamadas de ${nombreMes(m.inicio)}`}
-      resumen={`${num(delMes.length)} llamadas · ${num(compraron)} compraron`}
+      resumen={`${cuantas(delMes.length, "llamada", "llamadas")} · ${cuantas(compraron, "compró", "compraron")}`}
     >
       <div className="tabla-caja">
         <table>
@@ -631,6 +666,43 @@ function Llamadas({ n, m }: { n: DatosNegocio; m: PeriodoNegocio }) {
   );
 }
 
+const HORA_CHILE = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Santiago", dateStyle: "short", timeStyle: "short" });
+
+/** Llamadas del calendario que ya terminaron y no tienen resultado en el sheet ni en GHL. */
+function SinResultado({ c }: { c: DatosNegocio["citas"] }) {
+  if (!c?.sin_resultado.length) return null;
+  return (
+    <Plegable id="sin-resultado" titulo="Llamadas sin resultado" resumen={`${num(c.sin_resultado.length)} por anotar · calendario revisado ${haceCuanto(c.revisada_en)}`}>
+      <div className="tabla-caja">
+        <table>
+          <thead>
+            <tr>
+              <th>Llamada</th>
+              <th>Persona</th>
+              <th>Calendario</th>
+              <th>Qué falta</th>
+            </tr>
+          </thead>
+          <tbody>
+            {c.sin_resultado.map((x) => {
+              const [dia, hora] = HORA_CHILE.format(new Date(x.inicio)).split(" ");
+              return (
+                <tr key={x.id}>
+                  <td>{diaMes(dia)}, {hora}</td>
+                  <td>{x.nombre ?? NADA}</td>
+                  <td>{x.calendario}</td>
+                  <td>{x.motivo ?? NADA}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <Base>Anota el resultado en el sheet o mueve la persona de etapa en GHL: sale de esta lista en la próxima revisión.</Base>
+    </Plegable>
+  );
+}
+
 /** Sección de detalle que arranca cerrada: el resumen ya dice cuánto hay. */
 function Plegable({ id, titulo, resumen, children }: { id: string; titulo: string; resumen: string; children: ReactNode }) {
   return (
@@ -645,9 +717,14 @@ function Plegable({ id, titulo, resumen, children }: { id: string; titulo: strin
   );
 }
 
+/** Filas de la tabla. La lista completa la usa el pipeline; aquí se miran las últimas. */
+const TOPE_AGENDAS = 40;
+
 function Agendas({ n }: { n: DatosNegocio }) {
+  const total = n.agendas_recientes.length;
+  const ultimas = n.agendas_recientes.slice(0, TOPE_AGENDAS);
   return (
-    <Plegable id="agendas" titulo="Últimas agendas" resumen={`${num(n.agendas_recientes.length)} más recientes en GHL`}>
+    <Plegable id="agendas" titulo="Últimas agendas" resumen={total > ultimas.length ? `${num(ultimas.length)} más recientes de ${num(total)} en GHL` : `${num(total)} en GHL`}>
       <div className="tabla-caja">
         <table>
           <thead>
@@ -660,7 +737,7 @@ function Agendas({ n }: { n: DatosNegocio }) {
             </tr>
           </thead>
           <tbody>
-            {n.agendas_recientes.map((a, k) => (
+            {ultimas.map((a, k) => (
               <tr key={`${a.creado}-${k}`}>
                 <td>{diaMes(a.creado)}</td>
                 <td>{a.nombre ?? NADA}</td>

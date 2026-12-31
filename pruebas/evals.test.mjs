@@ -91,6 +91,9 @@ const PLANTADOS = [
   ["policies-reaplicables", { "supabase/migrations/0001_base.sql": base.replace("drop policy if exists cosa_lee on public.cosa;", "") }],
   ["rls-en-tablas", { "supabase/migrations/0001_base.sql": base.replace("alter table public.cosa enable row level security;", "") }],
   ["sin-grants-anon", { "supabase/migrations/0001_base.sql": base + "\ngrant select on public.cosa to anon;" }],
+  // NCE-054: un token pegado en un .sql con DDL queda en el log de Postgres.
+  ["sql-sin-secretos-pegados", { "supabase/reloj.sql": "create schema if not exists reloj;\ndo $$ declare v_token text := 'PEGA_AQUI_EL_TOKEN'; begin perform 1; end $$;\n" }],
+  ["sql-sin-secretos-pegados", { "supabase/reloj.sql": "select vault.create_secret('ghp_literal', 'gh_token', 'x');\n" }],
   ["firmas-de-funcion", { "supabase/migrations/0002_cambio.sql": "create or replace function public.f(p integer, q text default null) returns int language sql security definer set search_path = '' as $$ select 1 $$;" }],
   ["secretos-en-front", { "src/clave.ts": "const k = import.meta.env.VITE_SUPABASE_SERVICE_KEY;\n" }],
   ["secretos-en-front", { ".env.example": "VITE_IG_APP_SECRET=\n" }],
@@ -106,6 +109,11 @@ const PLANTADOS = [
   ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/ig_alumnos.py": 'print(f"  @{con.get(\'username\')}: listo")\n' }],
   ["ui-salida-protegida", { "src/Nav.tsx": 'export const N = () => <button onClick={() => void s.salir()}>Salir</button>;\n' }],
   ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/ig_competencia.py": 'print(f"  ✅ @{u}: listo")\n' }],
+  // El mensaje de error de Espia nombra a la cuenta: es para el panel, no para el log.
+  ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/ig_competencia.py": 'print(f"  x {etiqueta}: {err[:110]}")\n' }],
+  ["logs-publicos-sin-datos-de-alumnos", { "ingesta/tools/setter_a_ghl.py": 'print(f"  [hecho] {s[\'prospecto\']}: {texto}")\n' }],
+  ["ui-tokens-definidos", { "src/theme.css": LIMPIO["src/theme.css"] + ".boton { color: var(--fondo); }\n" }],
+  ["ui-tokens-definidos", { "src/Caja.tsx": 'export const C = () => <p style={{ color: "var(--texto-9)" }}>x</p>;\n' }],
   ["ui-imagenes-con-alt", { "src/Img.tsx": 'export const I = () => <img src="a.png" />;\n' }],
   // NCE-049: la tabla con dueno sale de las migraciones, tambien por "add column".
   ["consultas-por-cuenta", { "server.mjs": "rest('dashboard_tarea?select=*&archivada=is.false&limit=200', {jwt});\n" }],
@@ -216,4 +224,11 @@ test("secretos-versionados: un enlace a una carpeta sin versionar no tumba el ch
   // seguimiento, pero es una carpeta. Antes, leerlo daba EISDIR y el chequeo "se caia".
   const r = correr({}, { enlaces: { node_modules: "src" } });
   assert.ok(!r.fallan.includes("secretos-versionados"), JSON.stringify(r));
+});
+
+test("ui-tokens-definidos: un valor por defecto o un token puesto en style no falla", () => {
+  const conDefecto = correr({ "src/theme.css": LIMPIO["src/theme.css"] + ".a { color: var(--otro, #111); }\n/* .b { color: var(--viejo); } */\n" });
+  assert.ok(!conDefecto.fallan.includes("ui-tokens-definidos"));
+  const enLinea = correr({ "src/Barra.tsx": 'export const B = () => <i style={{ "--ancho": "10%", width: "var(--ancho)" }} />;\n' });
+  assert.ok(!enLinea.fallan.includes("ui-tokens-definidos"));
 });

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FichaCliente, FormaPago, NotaCliente, TipoNota } from "../tipos";
+import { invalidar } from "./cache";
 
 export const FORMAS_PAGO: { v: FormaPago; t: string }[] = [
   { v: "mercado_pago", t: "Mercado Pago" },
@@ -26,6 +27,10 @@ async function enviar<T>(jwt: string | null, ruta: string, metodo: "POST" | "DEL
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok || d.error) throw new Error(d.error || "No se pudo guardar.");
+  // Lo guardado de Ventas quedo viejo: un refresco que venia en camino no puede pisar
+  // este cambio (se descarta y se pide de nuevo), y al volver a la pestaña no se parte
+  // con la ficha anterior.
+  invalidar((ruta) => /[?&]seccion=negocio\b/.test(ruta), jwt);
   return d as T;
 }
 
@@ -37,7 +42,12 @@ export function useClientes(inicial: { fichas: FichaCliente[]; notas: NotaClient
   const [notas, setNotas] = useState<NotaCliente[]>([]);
 
   useEffect(() => {
-    setFichas(Object.fromEntries((inicial?.fichas ?? []).map((f) => [f.clave, f])));
+    // Una ficha que no cambio conserva su objeto: Ventas se refresca sola, y un objeto
+    // nuevo le reiniciaria el formulario a quien la esta editando.
+    setFichas((antes) => Object.fromEntries((inicial?.fichas ?? []).map((f) => {
+      const previa = antes[f.clave];
+      return [f.clave, previa && JSON.stringify(previa) === JSON.stringify(f) ? previa : f];
+    })));
     setNotas(inicial?.notas ?? []);
   }, [inicial]);
 

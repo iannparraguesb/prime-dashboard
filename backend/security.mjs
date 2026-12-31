@@ -10,6 +10,7 @@ export function json(res, body, status = 200, headers = {}) {
     'cache-control': 'private, no-store',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
+    ...(res.serverTiming ? { 'server-timing': res.serverTiming() } : {}),
     ...headers,
   });
   res.end(JSON.stringify(body));
@@ -74,29 +75,43 @@ export function sharedCounter(env) {
 // Solo respaldo de desarrollo. En producción el contador compartido es obligatorio.
 const windows = new Map();
 export async function rateLimit(key, limit, env, now = Date.now()) {
+  return (await rateLimits([{ key, limit }], env, now))[0];
+}
+
+/** Varias cuotas en un solo viaje al contador. Cuenta todas, aunque la primera ya
+ *  este agotada, y devuelve un booleano por cuota en el mismo orden. */
+export async function rateLimits(cuotas, env, now = Date.now()) {
   const bucket = Math.floor(now / 60000);
-  const hash = createHash('sha256').update(key).digest('hex');
+  const hashes = cuotas.map(({ key }) => createHash('sha256').update(key).digest('hex'));
   const { url: counterUrl, token: counterToken } = sharedCounter(env);
   if (counterUrl && counterToken) {
-    const script = "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],120) end; return n";
+    const uno = cuotas.length === 1;
+    const script = uno
+      ? "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],120) end; return n"
+      : "local r={}; for i,k in ipairs(KEYS) do local n=redis.call('INCR',k); if n==1 then redis.call('EXPIRE',k,120) end; r[i]=n end; return r";
     let r;
     try {
       r = await fetch(counterUrl, {
         method: 'POST', headers: { authorization: `Bearer ${counterToken}`, 'content-type': 'application/json' },
-        body: JSON.stringify(['EVAL', script, '1', `prime:rate:${bucket}:${hash}`]),
+        body: JSON.stringify(['EVAL', script, String(hashes.length), ...hashes.map((h) => `prime:rate:${bucket}:${h}`)]),
         signal: AbortSignal.timeout(4000),
       });
-      const result = await r.json();
-      if (!r.ok || !Number.isFinite(result.result)) throw new Error('counter unavailable');
-      return result.result <= limit;
+      const { result } = await r.json();
+      const cuentas = uno ? [result] : result;
+      // Falla cerrado: si falta el numero de una sola cuota, no se deja pasar.
+      if (!r.ok || !Array.isArray(cuentas) || cuentas.length !== cuotas.length || !cuentas.every(Number.isFinite)) throw new Error('counter unavailable');
+      return cuotas.map(({ limit }, i) => cuentas[i] <= limit);
     } catch { throw new HttpError(503, 'La protección de acceso no está disponible. Reintenta en un momento.'); }
   }
   if (env.VERCEL || env.NODE_ENV === 'production') throw new HttpError(503, 'Falta completar la configuración segura del servicio.');
   for (const [k,v] of windows) if (v.bucket !== bucket) windows.delete(k);
-  if (windows.size >= 10000 && !windows.has(hash)) return false;
-  const entry = windows.get(hash) || { bucket, count: 0 };
-  entry.count++; windows.set(hash, entry);
-  return entry.count <= limit;
+  return cuotas.map(({ limit }, i) => {
+    const hash = hashes[i];
+    if (windows.size >= 10000 && !windows.has(hash)) return false;
+    const entry = windows.get(hash) || { bucket, count: 0 };
+    entry.count++; windows.set(hash, entry);
+    return entry.count <= limit;
+  });
 }
 
 export function reportError(res, e) {

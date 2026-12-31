@@ -1,116 +1,90 @@
 import { SinDatosSeccion, Sincronizando } from "../components/states";
-import { Base, Kpi, Nota, num, pct } from "../components/ui";
+import { Base, Kpi, num, pct, NADA } from "../components/ui";
+import { baseConocida, filasDe, mayor, type FilaAudiencia } from "../lib/audiencia";
 import type { Analisis } from "../tipos";
 
-function Distribucion({
-  titulo,
-  datos,
-  limite = 10,
-  nota,
-}: {
-  titulo: string;
-  datos: Record<string, number>;
-  limite?: number;
-  nota: string;
-}) {
-  const filas = Object.entries(datos ?? {})
-    .filter(([, v]) => typeof v === "number")
-    .sort((a, b) => b[1] - a[1]);
-  const total = filas.reduce((s, [, v]) => s + v, 0);
-
-  if (!filas.length) {
-    return (
-      <section>
-        <h2 style={{ fontSize: 18, marginBottom: "var(--e3)" }}>{titulo}</h2>
-        <SinDatosSeccion
-          titulo="Sin datos para este corte"
-          porque="Instagram no entregó este desglose. Suele pasar cuando la cuenta no llega a 100 seguidores en esa dimensión, cuando la cuenta se conectó hace poco y aún no hay datos, o cuando el permiso de estadísticas ya no está vigente."
-        />
-      </section>
-    );
-  }
-
+function Corte({ titulo, filas, limite = 10 }: { titulo: string; filas: FilaAudiencia[]; limite?: number }) {
+  const tope = mayor(filas)?.valor ?? 0;
+  const resto = filas.length - limite;
   return (
-    <section>
-      <h2 style={{ fontSize: 18, marginBottom: "var(--e3)" }}>{titulo}</h2>
-      <div className="card" style={{ padding: "var(--e4)" }}>
-        {filas.slice(0, limite).map(([clave, valor]) => (
-          <div key={clave} style={{ marginBottom: "var(--e3)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 4 }}>
-              <span>{clave.replace(/\|/g, " · ")}</span>
-              <b className="num">
-                {num(valor)} <span style={{ color: "var(--texto-3)", fontWeight: 400 }}>
-                  {pct(total ? (valor / total) * 100 : null)}
-                </span>
-              </b>
-            </div>
-            <div className="barra">
-              <span
-                style={{
-                  width: `${total ? (valor / filas[0][1]) * 100 : 0}%`,
-                  background: "linear-gradient(90deg, var(--prime-bronze), var(--prime-gold))",
-                }}
-              />
-            </div>
-          </div>
-        ))}
-      </div>
-      <Base>{nota}</Base>
+    <section className="card aud-corte">
+      <h2 className="dash-titulo">{titulo}</h2>
+      {filas.length ? (
+        <ul className="aud-lista">
+          {filas.slice(0, limite).map((f) => (
+            <li key={f.clave}>
+              <div className="aud-fila">
+                <span>{f.nombre}</span>
+                <span><strong>{pct(f.pct)}</strong><small>{num(f.valor)}</small></span>
+              </div>
+              <div className="aud-barra" aria-hidden="true"><span style={{ width: `${tope ? (f.valor / tope) * 100 : 0}%` }} /></div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="dash-vacio">
+          Instagram no entregó este desglose. Suele pasar con menos de 100 seguidores, cuando la cuenta se conectó hace
+          poco o si el permiso de estadísticas venció.
+        </p>
+      )}
+      {resto > 0 ? <Base>Y {num(resto)} más con menos seguidores.</Base> : null}
     </section>
   );
 }
 
+/** "AAAA-MM-DD" dentro de la nota del servidor -> "29 de diciembre". */
+function fechaDeMedicion(nota: string | null): string | null {
+  const iso = nota?.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+  return iso ? new Date(`${iso}T12:00:00`).toLocaleDateString("es-CL", { day: "numeric", month: "long" }) : null;
+}
+
 export function Audiencia({ d }: { d: Analisis }) {
   const a = d.audiencia;
-  const vacio = !Object.keys(a.ciudades ?? {}).length &&
-    !Object.keys(a.paises ?? {}).length &&
-    !Object.keys(a.edad ?? {}).length &&
-    !Object.keys(a.genero ?? {}).length;
+  const base = baseConocida([a.paises, a.ciudades, a.edad, a.genero]);
 
   // Primera sincronizacion en curso: no es que Instagram no entregue el
   // desglose, es que todavia no llego nada (igual que en Resumen e Historias).
-  if (vacio && d.estado_sincronizacion === "en_proceso") return <Sincronizando />;
+  if (!base && d.estado_sincronizacion === "en_proceso") return <Sincronizando />;
 
-  if (vacio) {
+  if (!base) {
     return (
-      <>
-        <SinDatosSeccion
-          titulo="Sin datos demográficos"
-          porque={
-            a.nota ??
-            "Instagram no devolvió la demografía. Necesita 100+ seguidores y el permiso de estadísticas vigente."
-          }
-        />
-        <Nota>
-          Esto no significa que la audiencia sea cero: significa que Instagram no entregó el desglose. Son dos
-          diagnósticos distintos y llevan a acciones distintas.
-        </Nota>
-      </>
+      <SinDatosSeccion
+        titulo="Todavía no sabemos quién te sigue"
+        porque="Instagram entrega el país, la ciudad, la edad y el género cuando la cuenta tiene 100 seguidores o más y el permiso de estadísticas está vigente. Si ya los tienes, revisa que tu cuenta siga conectada."
+      />
     );
   }
 
-  const base = `Sobre ${num(a.seguidores)} seguidores. Instagram entrega esta demografía solo con 100+ seguidores en la dimensión y la recalcula a su ritmo, así que no cuadra al día con el conteo de perfil.`;
-  const primero = (datos: Record<string, number>) => Object.entries(datos ?? {}).sort((x, y) => y[1] - x[1])[0] ?? null;
-  const pais = primero(a.paises);
-  const ciudad = primero(a.ciudades);
-  const edad = primero(a.edad);
+  const paises = filasDe("pais", a.paises, base);
+  const ciudades = filasDe("ciudad", a.ciudades, base);
+  const edad = filasDe("edad", a.edad, base);
+  const genero = filasDe("genero", a.genero, base);
+  const fecha = fechaDeMedicion(a.nota);
+  const pie = (f: FilaAudiencia | null) => (f ? `${pct(f.pct, 0)} · ${num(f.valor)} seguidores` : "sin dato");
+  const [pais, ciudad, tramo, sexo] = [paises, ciudades, edad, genero].map(mayor);
 
   return (
     <div className="lista" style={{ gap: "var(--e5)" }}>
-      <div className="audiencia-hero card">
-        <div><span className="kpi-lbl">Retrato de la comunidad</span><h2>{num(a.seguidores)} seguidores medidos</h2><p>Una lectura rápida antes de entrar al detalle geográfico y demográfico.</p></div>
-      </div>
       <div className="kpis">
-        <Kpi etiqueta="País principal" valor={pais?.[0] ?? "—"} pie={pais ? `${num(pais[1])} seguidores` : "sin dato"} icono="audiencia" />
-        <Kpi etiqueta="Ciudad principal" valor={ciudad?.[0]?.split(",")[0] ?? "—"} pie={ciudad ? `${num(ciudad[1])} seguidores` : "sin dato"} icono="perfil" />
-        <Kpi etiqueta="Edad dominante" valor={edad?.[0] ?? "—"} pie={edad ? `${num(edad[1])} seguidores` : "sin dato"} icono="alcance" />
-        <Kpi etiqueta="Cortes disponibles" valor={num([a.paises,a.ciudades,a.edad,a.genero].filter(x=>Object.keys(x??{}).length).length)} pie="país, ciudad, edad y género" icono="piezas" />
+        <Kpi etiqueta="País principal" valor={pais?.nombre ?? NADA} pie={pie(pais)} icono="alcance" texto />
+        <Kpi etiqueta="Ciudad principal" valor={ciudad?.nombre ?? NADA} pie={pie(ciudad)} icono="audiencia" texto />
+        <Kpi etiqueta="Edad más común" valor={tramo ? `${tramo.nombre} años` : NADA} pie={pie(tramo)} icono="calendario" texto />
+        <Kpi etiqueta="Género más común" valor={sexo?.nombre ?? NADA} pie={pie(sexo)} icono="perfil" texto />
       </div>
-      <Distribucion titulo="Países" datos={a.paises} nota={base} />
-      <Distribucion titulo="Ciudades" datos={a.ciudades} limite={12} nota={base} />
-      <Distribucion titulo="Edad" datos={a.edad} nota={base} />
-      <Distribucion titulo="Género" datos={a.genero} nota={base} />
-      {a.nota ? <Nota>{a.nota}</Nota> : null}
+
+      <div className="aud-grilla">
+        <Corte titulo="Países" filas={paises} />
+        <Corte titulo="Ciudades" filas={ciudades} />
+        <Corte titulo="Edad" filas={edad} />
+        <Corte titulo="Género" filas={genero} />
+      </div>
+
+      <Base>
+        Porcentajes sobre las {num(base)} personas de las que Instagram conoce estos datos
+        {a.seguidores ? `, de tus ${num(a.seguidores)} seguidores` : ""}.{fecha ? ` Medido el ${fecha}.` : ""} Instagram
+        recalcula esta información a su ritmo, así que puede no calzar con tu número de seguidores de hoy. De las
+        ciudades solo entrega las más grandes.
+      </Base>
     </div>
   );
 }

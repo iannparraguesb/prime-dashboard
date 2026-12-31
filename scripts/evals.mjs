@@ -162,6 +162,7 @@ const CHEQUEOS = [
     titulo: "Migraciones con numero unico y nombre NNNN_snake_case.sql",
     correr() {
       const fallas = [];
+      this.avisos = [];
       const vistos = new Map();
       migraciones.forEach((f) => {
         const m = /^(\d{4})_[a-z0-9_]+\.sql$/.exec(f);
@@ -175,7 +176,13 @@ const CHEQUEOS = [
       // mergee lo del otro. CI no ve las otras ramas, asi que no puede distinguir ese hueco
       // de uno olvidado (2026-12-18: este chequeo bloqueaba el numero que el coordinador
       // acababa de dar). El choque que si rompe produccion, dos migraciones con el mismo
-      // numero, sigue fallando arriba.
+      // numero, sigue fallando arriba. El hueco igual se MUESTRA como aviso: si ningun
+      // worktree ni PR tiene ese numero, es un numero saltado y conviene saberlo.
+      const numeros = [...vistos.keys()].map(Number).sort((a, b) => a - b);
+      for (let n = numeros[0] + 1; n < numeros.at(-1); n++) {
+        // 0005 falta desde el origen del repo: no es trabajo en curso de nadie.
+        if (!vistos.has(String(n).padStart(4, "0")) && n !== 5) this.avisos.push({ archivo: "supabase/migrations/", detalle: `hueco en la numeracion: falta la ${String(n).padStart(4, "0")} (¿esta en otra rama, o se salto?)` });
+      }
       return fallas;
     },
   },
@@ -258,6 +265,31 @@ const CHEQUEOS = [
           const linea = lineaDe(texto, m.index);
           if (!excepcion(sql[f], linea, this.id)) fallas.push({ archivo: `supabase/migrations/${f}`, linea, detalle: `grant a ${roles.join(", ")}: el navegador sin sesion tambien lo obtiene` });
         }
+      }
+      return fallas;
+    },
+  },
+  {
+    // NCE-054. Con log_statement = 'ddl' (el valor de Supabase), Postgres registra TODO el
+    // texto enviado si alguna sentencia es DDL: un token pegado en un .sql con un
+    // `create ...` termina legible en los logs del proyecto. El secreto se crea desde la
+    // pantalla de Vault y el SQL solo comprueba que existe.
+    id: "sql-sin-secretos-pegados",
+    area: "seguridad",
+    titulo: "Ningun .sql pide pegar un secreto ni lo guarda desde un literal",
+    correr() {
+      const fallas = [];
+      const SUPA = join(RAIZ, "supabase");
+      const archivos = existsSync(SUPA) ? readdirSync(SUPA, { recursive: true }).map(String).filter((f) => f.endsWith(".sql")).sort() : [];
+      for (const f of archivos) {
+        const crudo = readFileSync(join(SUPA, f), "utf8");
+        const texto = sinComentarios(crudo);
+        const marcar = (indice, detalle) => {
+          const linea = lineaDe(texto, indice);
+          if (!excepcion(crudo, linea, this.id)) fallas.push({ archivo: `supabase/${f}`, linea, detalle });
+        };
+        for (const m of texto.matchAll(/'[^'\n]*\b(?:PEGA|PEGAR|REEMPLAZA|PON)[_ ]?AQU[IÍ][^'\n]*'/gi)) marcar(m.index, "pide pegar un valor en el archivo: quedaria en el log de Postgres y en el historial del editor SQL. Crealo desde Vault y que el SQL solo compruebe que existe");
+        for (const m of texto.matchAll(/\bvault\.(?:create_secret\s*\(\s*|update_secret\s*\(\s*[^,()]+,\s*)'/gi)) marcar(m.index, "guarda un secreto desde un literal: el valor queda escrito en el SQL");
       }
       return fallas;
     },
@@ -685,7 +717,8 @@ const CHEQUEOS = [
     correr() {
       const fallas = [];
       // Alumnos y competencia: en Espia, un @ vigilado puede ser el de un alumno.
-      for (const ruta of archivos("ingesta/tools", [".py"]).filter((r) => /alumno|competencia/.test(r))) {
+      // Ventas: el sheet y GHL traen nombres de prospectos, y sync-ventas.yml corre decenas de veces al dia.
+      for (const ruta of archivos("ingesta/tools", [".py"]).filter((r) => /alumno|competencia|setter|vigia|finanzas_a_supabase/.test(r))) {
         const texto = leer(ruta);
         // La llamada print(...) completa, aunque ocupe varias lineas.
         for (const m of texto.matchAll(/\bprint\(/g)) {
@@ -693,7 +726,7 @@ const CHEQUEOS = [
           while (i < texto.length && nivel > 0) { if (texto[i] === "(") nivel++; else if (texto[i] === ")") nivel--; i++; }
           const llamada = texto.slice(m.index, i);
           const linea = lineaDe(texto, m.index);
-          if (/username|json\.dumps|\{e\}|str\(e\)|@\{/.test(llamada) && !excepcion(texto, linea, this.id)) {
+          if (/username|json\.dumps|\{e\}|str\(e\)|@\{|\{err\b|prospecto/.test(llamada) && !excepcion(texto, linea, this.id)) {
             fallas.push({ archivo: ruta, linea, detalle: "log con datos del alumno: usa etiqueta(con) y solo codigos o conteos" });
           }
         }
@@ -736,6 +769,28 @@ const CHEQUEOS = [
         }
       }
       return fallas;
+    },
+  },
+  {
+    id: "ui-tokens-definidos",
+    area: "interfaz",
+    titulo: "Todo var(--token) sin valor por defecto existe en algun CSS de src/",
+    // 2026-12-30: .btn-primario usaba color: var(--fondo), que nunca existio. El navegador
+    // no avisa: descarta la regla y hereda el color. En el tema oscuro el boton principal
+    // de toda la app quedaba con texto marfil sobre dorado.
+    correr() {
+      const definidos = new Set();
+      const usos = [];
+      for (const ruta of archivos("src", [".css", ".tsx", ".ts"])) {
+        const original = leer(ruta);
+        const texto = ruta.endsWith(".css") ? cssSinComentarios(original) : original;
+        // Definicion en CSS (--x: …) o en un style de React ("--x": …).
+        for (const m of texto.matchAll(/(?:^|[{;\s"'])(--[\w-]+)["']?\s*:/g)) definidos.add(m[1]);
+        for (const m of texto.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) usos.push({ ruta, original, token: m[1], linea: lineaDe(texto, m.index) });
+      }
+      return usos
+        .filter((u) => !definidos.has(u.token) && !excepcion(u.original, u.linea, this.id))
+        .map((u) => ({ archivo: u.ruta, linea: u.linea, detalle: `${u.token} no esta definido: el navegador ignora la regla sin avisar` }));
     },
   },
 ];

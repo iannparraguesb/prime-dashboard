@@ -112,3 +112,12 @@ export function resumirSecuencias(secs: Secuencia[]): ResumenSecuencias {
     caida_primera_mediana: mediana(cerradas.map((s) => s.slides[1].caida).filter((v): v is number => v !== null)),
   };
 }
+
+/** Historias publicadas en las ultimas 24 horas. `historias.activas` de la API
+ *  cuenta todas las guardadas, no las que siguen arriba. */
+export function historiasVigentes(filas: Historia[], ahora: Date): number {
+  return filas.filter((h) => {
+    const t = h.hora ? Date.parse(h.hora) : Number.NaN;
+    return ahora.getTime() - t >= 0 && ahora.getTime() - t < VIDA_MS;
+  }).length;
+}

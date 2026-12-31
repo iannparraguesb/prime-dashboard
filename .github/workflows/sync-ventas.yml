@@ -1,0 +1,89 @@
+name: Ventas al día (sheet, GHL y panel)
+run-name: ${{ (github.event_name == 'schedule' || inputs.vigia) && 'Ventas · panel y vigía' || 'Ventas · solo panel' }}
+# Dos formas de correr (docs/tiempo-real-ventas.md):
+# - Aviso: alguien cambió el sheet o GHL y /api/hooks/ventas lo dispara. Actualiza el panel.
+# - Reloj: pg_cron desde Supabase (supabase/reloj_vigia.sql) con vigia=true. Además mueve etapas en GHL.
+# Las etapas no se mueven con cada aviso a propósito: un "Cerró" elegido por error y corregido a los
+# 20 segundos quedaría como Cerrada en GHL para siempre, porque de Cerrada no se vuelve atrás.
+# La excepción: si el vigía lleva más de 30 minutos sin correr, lo hace la corrida que esté, sea cual
+# sea, después de un minuto de pausa para que una corrección alcance a entrar.
+# El schedule de aquí es solo respaldo: GitHub lo atrasa horas (NCE-081).
+# Va aparte del diario para que una falla de Instagram o Espía no tape la de ventas.
+on:
+  schedule:
+    - cron: "23 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      vigia:
+        description: "También mover etapas y tareas en GHL (lo usa el reloj)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+# Una corriendo y una en espera. Un aviso que llega durante una corrida queda en espera y lee todo
+# de nuevo al empezar; si llegan más, el último reemplaza al que esperaba. Para el panel no se pierde
+# nada: la corrida no recibe datos del aviso, siempre relee el sheet y GHL completos. Lo que sí se
+# pierde es el vigia=true de una corrida del reloj reemplazada en la espera: por eso el paso "¿Le toca
+# al vigía?" mira cuándo corrió por última vez y no solo el parámetro.
+# No separar el grupo: dos corridas a la vez escribirían las mismas tablas.
+concurrency:
+  group: ingesta-ventas
+  cancel-in-progress: false
+jobs:
+  ventas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: America/Santiago
+      VIGIA: ${{ github.event_name == 'schedule' || inputs.vigia }}
+    defaults:
+      run:
+        working-directory: ingesta
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ingesta
+      - name: Credenciales
+        env:
+          GHL_TOKEN: ${{ secrets.GHL_TOKEN }}
+          GHL_LOCATION_ID: ${{ secrets.GHL_LOCATION_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          umask 077
+          for v in GHL_TOKEN GHL_LOCATION_ID SUPABASE_URL SUPABASE_SERVICE_KEY; do
+            printf '%s=%s\n' "$v" "${!v}" >> .env
+          done
+          python3 -m pip install --quiet openpyxl
+      - name: Panel al día (sheet y GHL)
+        id: panel
+        run: python3 tools/finanzas_a_supabase.py --solo ventas
+      - name: ¿Le toca al vigía?
+        id: turno
+        if: ${{ !cancelled() }}
+        run: python3 tools/vigia_llamadas.py --turno
+      - name: Citas del calendario al panel
+        if: ${{ !cancelled() && steps.turno.outputs.vigia != 'true' }}
+        run: python3 tools/vigia_llamadas.py --citas
+      - name: Pausa, para que una corrección alcance a entrar
+        if: ${{ !cancelled() && steps.turno.outputs.vigia == 'true' && steps.panel.outputs.ghl == 'ok' && env.VIGIA != 'true' }}
+        run: sleep 60
+      # Los dos pasos que escriben en GHL (--aplicar) exigen que esta corrida lo haya leído entero.
+      # Con una lista a medias, parece que nadie tiene oportunidad y se crean duplicadas.
+      - name: Una hora después de cada llamada, ver qué pasó
+        id: vigia
+        if: ${{ !cancelled() && steps.turno.outputs.vigia == 'true' && steps.panel.outputs.ghl == 'ok' }}
+        run: python3 tools/vigia_llamadas.py --aplicar
+      - name: Llamadas del sheet que no están en el calendario
+        if: ${{ !cancelled() && steps.turno.outputs.vigia == 'true' && steps.panel.outputs.ghl == 'ok' && steps.vigia.outputs.ghl == 'ok' }}
+        # La espera deja que el buscador de GHL muestre lo recién creado: sin ella este paso
+        # podría crear la misma oportunidad otra vez. Si el vigía no creó nada, no se espera;
+        # si se cayó antes de informarlo, sí.
+        env:
+          CREADAS: ${{ steps.vigia.outputs.creadas }}
+        run: |
+          if [ "$CREADAS" != "0" ]; then sleep 20; fi
+          python3 tools/setter_a_ghl.py --aplicar
+      - name: Releer todo y comprobar que quedó conectado
+        if: ${{ !cancelled() && steps.turno.outputs.vigia == 'true' }}
+        run: python3 tools/vigia_llamadas.py --verificar

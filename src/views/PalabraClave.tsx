@@ -1,8 +1,7 @@
-import { useMemo } from "react";
-import { Icono, type NombreIcono } from "../components/icons";
+import { useMemo, useState } from "react";
 import { SinDatosSeccion } from "../components/states";
 import { medianaDe } from "../components/SummaryPanel";
-import { Badge, Base, Kpi, Nota, num, pct, compacto, NADA } from "../components/ui";
+import { Badge, Base, Kpi, num, pct, compacto, NADA } from "../components/ui";
 import type { Analisis, Numerico, Pieza } from "../tipos";
 
 /* ==========================================================================
@@ -304,33 +303,20 @@ function construirInventario(piezas: Pieza[]): {
    3. Vista
    -------------------------------------------------------------------------- */
 
-/** Igual que `Kpi`, pero el valor es una palabra y no un numero: baja el cuerpo
- *  y deja que corte, para que "ENTRENADOR" no se salga de la tarjeta a 375px. */
-function KpiTexto({
-  etiqueta,
-  valor,
-  pie,
-  icono,
-}: {
-  etiqueta: string;
-  valor: string;
-  pie?: string;
-  icono?: NombreIcono;
-}) {
+/** La palabra que se acordo usar en todas las piezas. */
+const ACORDADA = "PRIME";
+
+function FilaPalabra({ f, mayor }: { f: FilaInventario; mayor: number }) {
   return (
-    <div className="card kpi">
-      <div className="kpi-lbl">
-        {icono ? <Icono nombre={icono} size={13} /> : null}
-        {etiqueta}
-      </div>
-      <div
-        className="kpi-val"
-        style={{ fontSize: 22, overflowWrap: "anywhere", letterSpacing: "0.01em" }}
-      >
-        {valor}
-      </div>
-      {pie ? <div className="kpi-pie">{pie}</div> : null}
-    </div>
+    <tr>
+      <td>{f.palabra} {f.palabra === ACORDADA ? <Badge tono="oro">la acordada</Badge> : null}</td>
+      <td className="n neg-celda-barra">
+        <span className="neg-mini-barra" aria-hidden="true"><span style={{ width: `${mayor ? (f.n / mayor) * 100 : 0}%` }} /></span>
+        {num(f.n)}
+      </td>
+      <td className="n">{pct(f.guardado_pct_mediana, 2)}</td>
+      <td className="n">{compacto(f.alcance_mediano)}</td>
+    </tr>
   );
 }
 
@@ -338,11 +324,19 @@ export function PalabraClave({ d }: { d: Analisis }) {
   const piezas = d.rankings.todas;
   const efecto = useMemo(() => leerEfecto(d), [d]);
   const inv = useMemo(() => construirInventario(piezas), [piezas]);
+  const [todas, setTodas] = useState(false);
 
   const distintas = inv.filas.length;
   const top = inv.filas[0] ?? null;
-  const cuota = top && inv.conCta.length ? (top.n / inv.conCta.length) * 100 : null;
-  const mayor = inv.filas.reduce((m, f) => Math.max(m, f.n), 0);
+  const acordada = inv.filas.find((f) => f.palabra === ACORDADA) ?? null;
+  const cuota = (n: number) => (inv.conCta.length ? pct((n / inv.conCta.length) * 100, 0) : NADA);
+  const mayor = top?.n ?? 0;
+  // La mayoria de las palabras se uso una sola vez: no comparan nada y tapaban a las que si.
+  const repetidas = inv.filas.filter((f) => f.n > 1);
+  const sueltas = distintas - repetidas.length;
+  const visibles = todas || !repetidas.length ? inv.filas : repetidas;
+  const con = efecto.find((f) => f.pide === true) ?? null;
+  const sin = efecto.find((f) => f.pide === false) ?? null;
 
   return (
     <div className="lista" style={{ gap: "var(--e5)" }}>
@@ -350,165 +344,121 @@ export function PalabraClave({ d }: { d: Analisis }) {
         <Kpi
           etiqueta="Palabras distintas"
           valor={distintas ? num(distintas) : NADA}
-          pie={distintas ? `${num(distintas)} automatizaciones en ManyChat` : "ninguna detectada"}
-          icono="comentario"
+          pie={distintas ? "cada una necesita su automatización en ManyChat" : "ninguna detectada"}
+          icono="etiqueta"
         />
         <Kpi
-          etiqueta="Piezas que piden palabra"
+          etiqueta="Publicaciones que piden una"
           valor={inv.conCta.length ? num(inv.conCta.length) : NADA}
-          pie={`de ${num(piezas.length)} piezas sobre el piso`}
+          pie={`de ${num(piezas.length)} con alcance suficiente`}
           icono="piezas"
         />
-        <KpiTexto
-          etiqueta="Palabra mas usada"
+        <Kpi
+          etiqueta="La más usada"
           valor={top ? top.palabra : NADA}
-          pie={top ? `${num(top.n)} piezas · ${pct(cuota)} de las que piden` : "sin muestra"}
-          icono="guardado"
+          pie={top ? `${num(top.n)} publicaciones · ${cuota(top.n)} de las que piden` : "sin muestra"}
+          icono="comentario"
+          texto
         />
         <Kpi
-          etiqueta="Efecto sobre el alcance"
-          valor={efecto.length ? "Sin senal" : NADA}
-          pie={efecto.length ? "dos muestras, signos opuestos" : "la API no devolvio el corte"}
-          icono="alcance"
+          etiqueta={`Usan ${ACORDADA}`}
+          valor={inv.conCta.length ? cuota(acordada?.n ?? 0) : NADA}
+          pie={inv.conCta.length ? `${num(acordada?.n ?? 0)} de ${num(inv.conCta.length)} · es la palabra acordada` : "sin muestra"}
+          icono="guardado"
         />
       </div>
 
-      <Nota>
-        <b>Cuidado con leer esto como una palanca de alcance.</b> Se midio sobre dos muestras distintas y{" "}
-        <b>dieron signos opuestos</b>: en una, pedir palabra clave se asocio a menos alcance; en la otra, a
-        mas. Lo unico sostenible es que <b>no hay penalizacion medible</b>. Afirmar que el CTA sube el alcance
-        seria leer ruido como senal.
-      </Nota>
-
       <section>
-        <h2 style={{ fontSize: 18, marginBottom: "var(--e3)" }}>Efecto medido del CTA</h2>
-        {efecto.length === 0 ? (
-          <>
-            <SinDatosSeccion
-              titulo="Sin el corte de efecto en esta respuesta"
-              porque="El objeto que devuelve /api/analisis no trae el campo de v_efecto_palabra_clave, asi que no hay medianas que mostrar. No se rellena con ceros: la vista existe pero el dato todavia no viaja por la API."
-            />
-            <Base>
-              La vista <code>v_efecto_palabra_clave</code> existe en Supabase con 2 filas (una por valor de{" "}
-              <code>pide_palabra_clave</code>). Falta mapearla dentro de <code>GET /api/analisis</code>. El
-              contrato de <code>src/tipos.ts</code> no la declara todavia.
-            </Base>
-          </>
+        <h2 className="sec-titulo">¿Pedir una palabra cambia el resultado?</h2>
+        {!con && !sin ? (
+          <SinDatosSeccion
+            titulo="Todavía no hay cómo comparar"
+            porque="Hacen falta publicaciones que pidan una palabra y otras que no, con alcance suficiente. Cuando las haya, la comparación aparece aquí."
+          />
         ) : (
           <>
+            <p className="sec-intro">
+              <b>No hay una diferencia de la que fiarse.</b> Se midió en dos muestras y dieron lo contrario: en una, pedir
+              una palabra iba con menos alcance; en la otra, con más. Úsala para abrir conversaciones, no para llegar a más
+              gente.
+            </p>
             <div className="tabla-caja">
               <table>
                 <thead>
                   <tr>
-                    <th>Corte</th>
-                    <th className="n">Piezas</th>
-                    <th className="n">Guardado (mediana)</th>
-                    <th className="n">Alcance (mediana)</th>
+                    <th>Publicaciones</th>
+                    <th className="n">Cuántas</th>
+                    <th className="n">Guardado típico</th>
+                    <th className="n">Alcance típico</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {efecto.map((f, i) => (
-                    <tr key={`${String(f.pide)}-${i}`}>
-                      <td>
-                        {f.pide === null ? NADA : f.pide ? "Pide palabra clave" : "No pide palabra clave"}
-                      </td>
+                  {[con, sin].map((f) => (f ? (
+                    <tr key={String(f.pide)}>
+                      <td>{f.pide ? "Piden una palabra" : "No piden palabra"}</td>
                       <td className="n">{num(f.n)}</td>
                       <td className="n">{pct(f.guardado_pct_mediana, 2)}</td>
                       <td className="n">{compacto(f.alcance_mediano)}</td>
                     </tr>
-                  ))}
+                  ) : null))}
                 </tbody>
               </table>
             </div>
             <Base>
-              Medianas, no promedios, sobre las piezas que superan el piso de {num(d.piso_alcance)} de alcance.
-              Es un corte observacional: las piezas no se asignaron al azar a pedir o no pedir palabra, asi que
-              la diferencia entre filas no es un efecto causal. Snapshot <code>{d.snapshot}</code>.
+              «Típico» es la mediana: la mitad de las publicaciones está por encima y la otra mitad por debajo. Solo cuentan
+              las que tienen {num(d.piso_alcance)} de alcance o más.
             </Base>
           </>
         )}
       </section>
 
       <section>
-        <h2 style={{ fontSize: 18, marginBottom: "var(--e3)" }}>Palabras en circulacion</h2>
+        <h2 className="sec-titulo">Palabras que estás usando</h2>
         {inv.filas.length === 0 ? (
           <SinDatosSeccion
-            titulo="Ninguna palabra clave detectada"
-            porque="No hay campo de palabra clave por pieza en la respuesta y tampoco se encontro un CTA de comentario en la primera linea de ninguna pieza. Sin una de las dos cosas, el inventario no se puede armar."
+            titulo="No encontramos ninguna palabra clave"
+            porque="Buscamos frases como «comenta PRIME» en el texto de tus publicaciones y no apareció ninguna. Escribe la palabra en mayúsculas para que la reconozcamos."
           />
         ) : (
           <>
+            {distintas > 1 ? (
+              <p className="sec-intro">
+                El acuerdo era usar solo <b>{ACORDADA}</b>. Con {num(distintas)} palabras repartidas, ninguna junta muestra
+                suficiente para saber qué publicación o anuncio trajo una venta. Usar una sola no mejora el contenido:
+                arregla la medición.
+              </p>
+            ) : null}
             <div className="tabla-caja">
               <table>
                 <thead>
                   <tr>
                     <th>Palabra</th>
-                    <th className="n">Piezas</th>
-                    <th>Peso</th>
-                    <th className="n">Guardado (mediana)</th>
-                    <th className="n">Alcance (mediana)</th>
+                    <th className="n">Publicaciones</th>
+                    <th className="n">Guardado típico</th>
+                    <th className="n">Alcance típico</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {inv.filas.map((f) => (
-                    <tr key={f.palabra}>
-                      <td>
-                        <span className="num" style={{ letterSpacing: "0.04em" }}>
-                          {f.palabra}
-                        </span>{" "}
-                        {f.palabra === "PRIME" ? <Badge tono="oro">acordada</Badge> : null}
-                      </td>
-                      <td className="n">{num(f.n)}</td>
-                      <td style={{ minWidth: 96 }}>
-                        <div className="barra" role="img" aria-label={`${f.n} piezas`}>
-                          <span
-                            style={{
-                              width: `${mayor ? (f.n / mayor) * 100 : 0}%`,
-                              background:
-                                f.palabra === "PRIME"
-                                  ? "linear-gradient(90deg, var(--prime-bronze), var(--prime-gold))"
-                                  : "var(--linea-fuerte)",
-                            }}
-                          />
-                        </div>
-                      </td>
-                      <td className="n">{pct(f.guardado_pct_mediana, 2)}</td>
-                      <td className="n">{compacto(f.alcance_mediano)}</td>
-                    </tr>
-                  ))}
+                  {visibles.map((f) => <FilaPalabra key={f.palabra} f={f} mayor={mayor} />)}
                 </tbody>
               </table>
             </div>
+            {sueltas > 0 && repetidas.length ? (
+              <div className="ver-mas">
+                <button className="btn" aria-expanded={todas} onClick={() => setTodas((v) => !v)}>
+                  {todas ? "Ver solo las que repites" : `Ver ${num(sueltas)} usadas una sola vez`}
+                </button>
+              </div>
+            ) : null}
             <Base>
-              {inv.origen === "campo" ? (
-                <>
-                  Agrupado por el campo de palabra clave que entrega la API para cada pieza.
-                </>
-              ) : (
-                <>
-                  <b>Limitacion:</b> el objeto <code>Analisis</code> no trae la palabra clave por pieza, asi
-                  que este inventario esta <b>derivado del texto</b>: se busca un verbo de CTA (comenta,
-                  escribe, manda…) en la primera linea y se toma el token en MAYUSCULAS que viene despues. Las
-                  piezas cuyo CTA vive mas abajo del caption, o escrito en minusculas, no entran. El conteo es
-                  un piso, no un censo.
-                </>
-              )}{" "}
-              Base: {num(inv.conCta.length)} piezas con palabra detectada y {num(inv.sinCta.length)} sin ella,
-              de {num(piezas.length)} sobre el piso de {num(d.piso_alcance)} de alcance. Las medianas de cada
-              fila se calculan solo con las piezas de esa palabra: con {num(mayor)} piezas en la mas usada, son
-              medianas de muestra chica y no se deben leer como ranking de rendimiento.
+              {inv.origen === "campo"
+                ? ""
+                : "La palabra se busca en la primera línea del texto: si la pides más abajo o en minúsculas, no aparece aquí. "}
+              Con tan pocas publicaciones por palabra, el guardado y el alcance son una referencia, no un ranking.
             </Base>
           </>
         )}
       </section>
-
-      <Nota>
-        <b>Fragmentacion: {distintas ? num(distintas) : NADA} palabras distintas en circulacion.</b> En el
-        kickoff se acordo estandarizar todo en <b>PRIME</b> y no se cumplio. Cada palabra exige su propia
-        automatizacion en ManyChat, y cada automatizacion es un lugar mas donde el lead se cae y un pedazo mas
-        de tracking partido: con el origen repartido, ninguna palabra acumula la muestra necesaria para saber
-        cual anuncio trajo la venta. Consolidar en una sola no mejora el contenido — arregla la medicion.
-      </Nota>
     </div>
   );
 }

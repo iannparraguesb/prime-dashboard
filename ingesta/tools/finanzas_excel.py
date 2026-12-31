@@ -24,6 +24,7 @@ import argparse
 import csv
 import datetime as dt
 import json
+import os
 import pathlib
 import statistics
 import sys
@@ -31,6 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 
 from openpyxl import Workbook
 from openpyxl.comments import Comment
@@ -61,6 +63,24 @@ def load_env():
 ENV = load_env()
 
 
+def en_publico():
+    """En Actions los logs los puede leer cualquiera: ahí van conteos, nunca filas ni personas (NCE-046)."""
+    return bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+def salida_de_paso(clave, valor):
+    """Un dato para los pasos siguientes del workflow. A mano no hace nada."""
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"{clave}={valor}\n")
+
+
+def detalle_error(cuerpo):
+    """El cuerpo de un error puede traer el nombre o el correo de una persona. Se muestra al
+    correr el script a mano; en Actions no, porque los logs de este repo son públicos (NCE-046)."""
+    return "" if en_publico() else f" {cuerpo[:300]}"
+
+
 def http_json(url, headers=None, data=None):
     body = json.dumps(data).encode() if data is not None else None
     # Sin User-Agent propio, Cloudflare de GHL responde 403 (error 1010) a urllib.
@@ -76,7 +96,7 @@ def http_json(url, headers=None, data=None):
             if e.code in (429, 500, 502, 503) and intento < 3:
                 time.sleep(2 ** intento * 3)
                 continue
-            raise RuntimeError(f"HTTP {e.code}: {e.read().decode()[:300]}") from None
+            raise RuntimeError(f"HTTP {e.code}:{detalle_error(e.read().decode())}") from None
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             # Red cortada, SSL EOF o lectura vencida: tambien son pasajeros.
             if intento < 3:
@@ -145,27 +165,56 @@ def ghl_headers():
     return {"Authorization": f"Bearer {ENV['GHL_TOKEN']}", "Version": "2021-07-28", "Accept": "application/json"}
 
 
+class RespuestaIncompleta(RuntimeError):
+    """GHL respondió 200, pero sin todas las filas. Tratarla como buena borra datos del panel y hace
+    que el vigía cree oportunidades que ya existen."""
+
+
+def leer_completo(leer, que):
+    """`leer()` devuelve ({id: fila}, total). El total es el de la primera página: lo que se crea
+    después no cuenta. Si alguien borra una fila durante la lectura, el total queda alto y la
+    lectura siguiente ya calza; por eso se relee antes de rendirse."""
+    for intento in range(3):
+        if intento:
+            time.sleep(5)
+        filas, total = leer()
+        if filas and total is not None and len(filas) >= total:
+            return list(filas.values())
+    raise RespuestaIncompleta(f"GHL entregó {len(filas)} {que} de {'un total que no informó' if total is None else total}")
+
+
 def ghl_etapas():
     d = http_json(f"{GHL_BASE}/opportunities/pipelines?locationId={ENV['GHL_LOCATION_ID']}", ghl_headers())
-    return {s["id"]: (p["name"], s["name"]) for p in d.get("pipelines", []) for s in p.get("stages", [])}
+    etapas = {s["id"]: (p["name"], s["name"]) for p in d.get("pipelines", []) for s in p.get("stages", [])}
+    if not etapas:
+        raise RespuestaIncompleta("GHL no devolvió las etapas")
+    return etapas
 
 
 def ghl_oportunidades(desde):
-    """Oportunidades creadas desde `desde`. GHL las devuelve de la más nueva a la más vieja."""
-    filas, params = [], {"location_id": ENV["GHL_LOCATION_ID"], "limit": 100}
-    while True:
-        d = http_json(f"{GHL_BASE}/opportunities/search?{urllib.parse.urlencode(params)}", ghl_headers())
-        lote = d.get("opportunities", [])
-        filas += [o for o in lote if o["createdAt"][:10] >= desde]
-        meta = d.get("meta", {})
-        if not lote or lote[-1]["createdAt"][:10] < desde or not meta.get("startAfterId"):
-            return filas
-        params.update(startAfter=meta["startAfter"], startAfterId=meta["startAfterId"])
+    """Oportunidades creadas desde `desde`. Se leen todas aunque se pidan pocas: el total que
+    informa GHL es el de la cuenta entera, y sin compararlo no se sabe si faltó una página."""
+    def leer():
+        filas, total, params = {}, None, {"location_id": ENV["GHL_LOCATION_ID"], "limit": 100}
+        while True:
+            d = http_json(f"{GHL_BASE}/opportunities/search?{urllib.parse.urlencode(params)}", ghl_headers())
+            meta, antes = d.get("meta") or {}, len(filas)
+            total = meta.get("total") if total is None else total
+            filas.update((o["id"], o) for o in d.get("opportunities") or [])
+            if len(filas) == antes or not meta.get("startAfterId"):
+                return filas, total
+            params.update(startAfter=meta["startAfter"], startAfterId=meta["startAfterId"])
+    return [o for o in leer_completo(leer, "oportunidades") if o["createdAt"][:10] >= desde]
 
 
 def ghl_contactos(desde, hasta):
-    """Todos los contactos creados en el rango: es el universo de leads, no solo los que agendaron."""
-    filas, pagina = [], 1
+    """Todos los contactos creados en el rango: es el universo de leads, no solo los que agendaron.
+    Van por id: un contacto que entra durante la lectura corre las páginas y repite a otro."""
+    return leer_completo(lambda: _contactos(desde, hasta), "contactos")
+
+
+def _contactos(desde, hasta):
+    filas, total, pagina = {}, None, 1
     while True:
         d = http_json(
             f"{GHL_BASE}/contacts/search",
@@ -179,10 +228,11 @@ def ghl_contactos(desde, hasta):
                 "sort": [{"field": "dateAdded", "direction": "desc"}],
             },
         )
-        lote = d.get("contacts", [])
-        filas += lote
-        if len(lote) < 100:
-            return filas
+        lote = d.get("contacts") or []
+        total, antes = d.get("total") if total is None else total, len(filas)
+        filas.update((c["id"], c) for c in lote)
+        if len(lote) < 100 or len(filas) == antes:
+            return filas, total
         pagina += 1
 
 
@@ -239,7 +289,7 @@ def descargar_setter():
         with urllib.request.urlopen(req, timeout=60) as r:
             crudo = r.read()
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        print(f"  ! Sheet del setter sin respuesta ({e}). Se usa el CSV local.", file=sys.stderr)
+        print(f"  ! Sheet del setter sin respuesta ({type(e).__name__}). Se usa el CSV local.", file=sys.stderr)
         return False
     texto = crudo.decode("utf-8-sig")
     if not texto.lstrip().startswith("Fecha,"):
@@ -250,27 +300,70 @@ def descargar_setter():
     return True
 
 
+# Filas del sheet que la última lectura no pudo entender: [{fila, prospecto, resultado, monto}].
+# Puede ser una venta ya cargada a la que le están corrigiendo la fecha, así que mientras estén,
+# finanzas_a_supabase.py no borra del panel las llamadas que podrían ser ellas.
+FILAS_ILEGIBLES = []
+
+
+def leer_fecha(texto):
+    """30-12-2026, 30/12/2026 o 30-12-26. None si no es una fecha."""
+    limpio = texto.strip().replace("/", "-").replace(".", "-")
+    for formato in ("%d-%m-%Y", "%d-%m-%y"):
+        try:
+            return dt.datetime.strptime(limpio, formato).date()
+        except ValueError:
+            pass
+    return None
+
+
+def leer_numero(texto, aviso=lambda: None):
+    """None si la celda está vacía o no es un número: una nota mal escrita no puede frenar el resto."""
+    limpio = texto.replace("$", "").replace(",", "").strip()
+    try:
+        return float(limpio) if limpio else None
+    except ValueError:
+        aviso()
+        return None
+
+
 def leer_setter():
-    filas = []
+    """Se lee mientras el equipo escribe: una fila a medias o mal escrita no puede tumbar las demás.
+    A mano, los avisos dicen la fila. En Actions, solo cuántas: el log es público, el sheet
+    también, y con el número de fila se llega a la persona."""
+    filas, avisos = [], []
+    FILAS_ILEGIBLES.clear()
     with SETTER_CSV.open(encoding="utf-8-sig") as f:
-        for r in csv.DictReader(f):
-            if not r["Fecha"].strip():
+        for n, r in enumerate(csv.DictReader(f), 2):
+            fecha = leer_fecha(r["Fecha"])
+            if fecha is None:
+                # Sin fecha, sin nombre y sin resultado no hay llamada: es una fila en blanco.
+                # Con alguno de los dos, alguien la está editando.
+                if r["Fecha"].strip() or r["Prospecto"].strip() or r["Resultado"].strip():
+                    FILAS_ILEGIBLES.append({"fila": n, "prospecto": r["Prospecto"].strip(),
+                                            "resultado": r["Resultado"].strip(), "monto": leer_numero(r["Monto ($)"])})
+                    avisos.append((n, "la fecha falta o no se entiende (usa día-mes-año). No se carga."))
                 continue
-            monto = r["Monto ($)"].replace("$", "").replace(",", "").strip()
             filas.append({
-                "fecha": dt.datetime.strptime(r["Fecha"].strip(), "%d-%m-%Y").date(),
+                "fecha": fecha,
                 "prospecto": r["Prospecto"].strip(),
                 "fuente": r["Fuente del lead"].strip(),
                 "detalle": r["Detalle de la fuente (qué story, reel o anuncio)"].strip(),
                 "asistio": r["¿Asistió?"].strip(),
-                "nota": float(r["Del 1 al 10"]) if r["Del 1 al 10"].strip() else None,
+                "nota": leer_numero(r["Del 1 al 10"], lambda: avisos.append((n, "'Del 1 al 10' no es un número. Se carga sin ese dato."))),
                 "resultado": r["Resultado"].strip(),
                 "plan": r["Plan vendido"].strip(),
-                "monto": float(monto) if monto else None,
+                "monto": leer_numero(r["Monto ($)"], lambda: avisos.append((n, "'Monto ($)' no es un número. Se carga sin ese dato."))),
                 "objecion": r["Objeción principal"].strip(),
                 "seguimiento": r["Próximo seguimiento"].strip(),
                 "notas": r["Notas"].strip(),
             })
+    if en_publico():
+        for texto, veces in Counter(t for _, t in avisos).items():
+            print(f"  ! Sheet, {veces} fila(s): {texto}", file=sys.stderr)
+    else:
+        for n, texto in avisos:
+            print(f"  ! Sheet, fila {n}: {texto}", file=sys.stderr)
     return filas
 
 

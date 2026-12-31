@@ -14,6 +14,7 @@ jobs:
       - run: npm ci
       - run: node scripts/evals.mjs
       - run: npm run test:unit
+      - run: python3 -m unittest discover -s ingesta/pruebas
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
   # El aplicador de migraciones corre DDL en produccion: se prueba de punta a punta, con psql

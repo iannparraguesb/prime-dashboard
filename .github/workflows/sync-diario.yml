@@ -1,5 +1,6 @@
 name: Sincronizar todo (diario)
-# 06:40 de Chile. Cada fuente corre aunque otra falle; el job queda en rojo si alguna fallo.
+# 06:40 de Chile, disparado por pg_cron (supabase/reloj_vigia.sql). El schedule de aquí es respaldo:
+# en la práctica GitHub lo corre entre 6 y 11 horas tarde (NCE-081). Cada fuente corre aunque otra falle; el job queda en rojo si alguna fallo.
 on:
   schedule:
     - cron: "40 9 * * *"
@@ -51,13 +52,10 @@ jobs:
       - name: Meta Ads (anuncios)
         if: ${{ !cancelled() }}
         run: python3 tools/meta_a_supabase.py
-      - name: Resultados del sheet del setter a GHL (etapas de SALES - TEAM)
+      # El sheet y GHL los carga solo sync-ventas.yml: dos workflows sobre las mismas tablas
+      # pueden pisar lo nuevo con lo viejo, o crear la misma oportunidad dos veces.
+      - name: Negocio (gasto de Meta y dólar)
         if: ${{ !cancelled() }}
         run: |
           python3 -m pip install --quiet openpyxl
-          python3 tools/setter_a_ghl.py --aplicar
-      - name: Negocio (gasto Meta + GHL + sheet del setter)
-        if: ${{ !cancelled() }}
-        run: |
-          python3 -m pip install --quiet openpyxl
-          python3 tools/finanzas_a_supabase.py
+          python3 tools/finanzas_a_supabase.py --solo gasto

@@ -3,6 +3,7 @@ import { Icono } from "../icons";
 import { NADA } from "../ui";
 import { ETAPAS, normalizar, type Cliente, type Etapa } from "../../lib/ventas";
 import { FORMAS_PAGO, TIPOS_NOTA, type CambiosFicha, type Clientes } from "../../lib/clientes";
+import { useDialogo } from "../../hooks/useDialogo";
 import type { Negocio as DatosNegocio, TipoNota } from "../../tipos";
 
 const ES = "es-CL";
@@ -69,7 +70,19 @@ export function FichaCliente({
   const sucio = (Object.keys(b) as (keyof Borrador)[]).some((k) => b[k] !== inicial[k]);
   const puede = editable && clientes.disponible;
 
-  useEffect(() => setB(inicial), [inicial]);
+  // Si la ficha cambia por fuera (otra persona, o el refresco automatico de Ventas), se
+  // actualizan los campos sin tocar; lo que se esta escribiendo se queda. Al guardar, la
+  // version del servidor manda en todos.
+  const base = useRef(inicial);
+  const guardando = useRef(false);
+  useEffect(() => {
+    const antes = base.current;
+    base.current = inicial;
+    const guardada = guardando.current;
+    guardando.current = false;
+    setB((x) => (guardada ? inicial : Object.fromEntries((Object.keys(x) as (keyof Borrador)[])
+      .map((k) => [k, x[k] === antes[k] ? inicial[k] : x[k]])) as unknown as Borrador));
+  }, [inicial]);
 
   // Historial de esta persona en el sheet y en GHL, del más nuevo al más viejo.
   const historial = useMemo(() => {
@@ -86,34 +99,7 @@ export function FichaCliente({
     alCerrar();
   };
 
-  // Foco: entra al panel, Tab no se escapa, Escape cierra, y al salir vuelve
-  // a la tarjeta que lo abrió.
-  useEffect(() => {
-    const previo = document.activeElement as HTMLElement | null;
-    panel.current?.querySelector<HTMLElement>("[data-foco-inicial]")?.focus();
-    return () => previo?.focus?.();
-  }, []);
-  useEffect(() => {
-    const tecla = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        cerrar();
-      }
-      if (ev.key !== "Tab" || !panel.current) return;
-      const focos = [...panel.current.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]")];
-      if (!focos.length) return;
-      const [primero, ultimo] = [focos[0], focos[focos.length - 1]];
-      if (ev.shiftKey && document.activeElement === primero) { ev.preventDefault(); ultimo.focus(); }
-      else if (!ev.shiftKey && document.activeElement === ultimo) { ev.preventDefault(); primero.focus(); }
-    };
-    window.addEventListener("keydown", tecla);
-    return () => window.removeEventListener("keydown", tecla);
-  });
-  useEffect(() => {
-    const anterior = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = anterior; };
-  }, []);
+  useDialogo(panel, cerrar);
 
   const cambios = aCambios(b);
   const errores: Partial<Record<keyof Borrador, string>> = {};
@@ -124,12 +110,14 @@ export function FichaCliente({
     ev?.preventDefault();
     if (!puede || !sucio || Object.keys(errores).length) return;
     setEstado({ t: "guardando" });
+    guardando.current = true;
     try {
       await clientes.guardarFicha(c.id, c.nombre, cambios);
       setEstado({ t: "guardado" });
       setAvisoSalir(false);
     } catch (e) {
       setEstado({ t: "error", msg: e instanceof Error ? e.message : "No se pudo guardar." });
+      guardando.current = false;
     }
   };
 
@@ -140,7 +128,7 @@ export function FichaCliente({
   const campo = (k: keyof Borrador) => ({
     value: b[k],
     disabled: !puede,
-    onChange: (ev: { target: { value: string } }) => { setB((x) => ({ ...x, [k]: ev.target.value })); setEstado({ t: "quieto" }); },
+    onChange: (ev: { target: { value: string } }) => { guardando.current = false; setB((x) => ({ ...x, [k]: ev.target.value })); setEstado({ t: "quieto" }); },
   });
 
   return (
@@ -151,7 +139,7 @@ export function FichaCliente({
             <h2 id="ficha-nombre">{c.nombre}</h2>
             <div className="ficha-sub">
               {c.origen ? <span>{c.origen}</span> : null}
-              {c.fecha ? <span>Último contacto {dia(c.fecha)}</span> : null}
+              {c.fecha ? <span>{c.fecha > n.hoy ? "Llamada agendada para el" : "Último contacto"} {dia(c.fecha)}</span> : null}
             </div>
           </div>
           <button className="ficha-cerrar" onClick={cerrar} aria-label="Cerrar ficha" data-foco-inicial>
@@ -168,6 +156,7 @@ export function FichaCliente({
               </select>
             </label>
             {etapa && c.detalle ? <p>{c.detalle}</p> : null}
+            <p>Cambiar la etapa queda solo en este navegador.{c.etapa !== c.etapa_fuente ? ` En el sheet o GHL: ${ETAPAS.find((e) => e.v === c.etapa_fuente)?.t}.` : ""}</p>
           </div>
 
           <dl className="ficha-cifras">
@@ -179,7 +168,7 @@ export function FichaCliente({
           <form className="ficha-seccion" onSubmit={(ev) => void guardar(ev)}>
             <h3>Detalle de la venta</h3>
             {!clientes.disponible ? (
-              <p className="ficha-aviso">Para guardar la ficha falta aplicar la migración 0019 en Supabase. El historial ya se ve abajo.</p>
+              <p className="ficha-aviso">Guardar la ficha todavía no está habilitado en este panel: avísale a quien lo mantiene. El historial sí se ve abajo.</p>
             ) : null}
             <div className="ficha-campos">
               <label className="ficha-campo"><span>Plan</span><input {...campo("plan")} maxLength={80} placeholder="Recomendado" /></label>
@@ -254,9 +243,9 @@ export function FichaCliente({
                 ))}
               </ol>
             ) : (
-              <p className="ficha-vacio">Sin llamadas ni agendas recientes con este nombre.</p>
+              <p className="ficha-vacio">Sin llamadas ni agendas con este nombre.</p>
             )}
-            <p className="ficha-fuente">Del sheet del setter y de las últimas agendas de GHL. Se corrige en la fuente.</p>
+            <p className="ficha-fuente">Del sheet del setter y de las agendas de GHL. Se corrige en la fuente.</p>
           </section>
         </div>
       </div>
@@ -337,10 +326,11 @@ function Notas({ c, clientes, puede }: { c: Cliente; clientes: Clientes; puede: 
                   porQuitar === x.id ? (
                     <span className="ficha-quitar">
                       <button type="button" onClick={() => void quitar(x.id)}>Quitar</button>
-                      <button type="button" onClick={() => setPorQuitar(null)}>No</button>
+                      {/* El foco va a la opción segura y, al cancelar, vuelve al botón (NCE-063). */}
+                      <button type="button" autoFocus onClick={() => { setPorQuitar(null); window.requestAnimationFrame(() => document.getElementById(`quitar-nota-${x.id}`)?.focus()); }}>No</button>
                     </span>
                   ) : (
-                    <button type="button" className="ficha-quitar-btn" onClick={() => setPorQuitar(x.id)} aria-label="Quitar nota">Quitar</button>
+                    <button type="button" id={`quitar-nota-${x.id}`} className="ficha-quitar-btn" onClick={() => setPorQuitar(x.id)} aria-label="Quitar nota">Quitar</button>
                   )
                 ) : null}
               </div>

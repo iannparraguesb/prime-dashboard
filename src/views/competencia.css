@@ -29,6 +29,8 @@
   background: var(--superficie);
   transition: border-color var(--transicion);
 }
+/* Sin permiso para editar no hay fila de acciones: que no quede el hueco. */
+.espia-tarjeta:not(:has(.espia-acciones)) { grid-template-rows: auto 1fr; }
 .espia-tarjeta[data-seleccionada] { border-color: var(--acento); box-shadow: inset 0 0 0 1px var(--acento); }
 .espia-tarjeta[data-estado="error"] { border-color: color-mix(in srgb, var(--mal) 45%, var(--linea)); }
 
@@ -86,7 +88,8 @@
 .espia-acciones { display: flex; align-items: center; flex-wrap: wrap; gap: var(--e2); font-size: 12px; }
 .espia-acciones .btn { padding: 6px 10px; font-size: 12px; }
 .espia-acciones > span { flex-basis: 100%; color: var(--texto-2); }
-.espia-enlace { color: var(--acento-claro); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+.espia-enlace { color: var(--acento-claro); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; min-height: 32px; }
+@media (pointer: coarse) { .espia-enlace { min-height: 44px; } }
 .espia-enlace:hover { text-decoration: underline; }
 .espia-quitar { margin-left: auto; }
 .espia-quitar:hover:not(:disabled), .btn[data-variante="peligro"] { border-color: var(--mal); color: var(--mal); }
@@ -112,4 +115,15 @@
   .espia-panel { padding: var(--e4); }
   .espia-cab { flex-direction: column; }
   .espia-cupo { justify-items: start; }
+  .espia-cupo small { text-align: left; max-width: none; }
+}
+
+/* En el celular las cuentas van en una tira que se desliza: apiladas ocupaban
+   900 px antes de la primera publicacion. El formulario va primero para que
+   no quede escondido al final de la tira. */
+@media (max-width: 640px) {
+  .espia-grilla { display: flex; overflow-x: auto; scroll-snap-type: x proximity; margin: 0 calc(var(--e4) * -1); padding: 2px var(--e4) var(--e1); }
+  .espia-grilla > * { flex: 0 0 82%; scroll-snap-align: center; }
+  .espia-grilla > :only-child { flex-basis: 100%; }
+  .espia-agregar { order: -1; }
 }

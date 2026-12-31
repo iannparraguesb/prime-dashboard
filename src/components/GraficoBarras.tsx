@@ -51,7 +51,7 @@ export function GraficoBarras({
         </div>
       ) : null}
       <div ref={ref} style={{ position: "relative" }}>
-        <svg width={W} height={alto} role="img" aria-label={series.map((s) => s.nombre).join(" y ")} style={{ display: "block" }}>
+        <svg width={W} height={alto} role="group" aria-label={`Gráfico de ${series.map((s) => s.nombre).join(", ")}`} style={{ display: "block" }}>
           {ticks.map((t) => (
             <g key={t}>
               <line x1={M.izq} x2={W - M.der} y1={y(t)} y2={y(t)} stroke="var(--linea)" />
@@ -78,7 +78,7 @@ export function GraficoBarras({
                 ) : null}
                 <rect
                   x={M.izq + i * banda} y={M.arr} width={banda} height={h} fill="transparent" className="grafico-hit"
-                  tabIndex={0} aria-label={`${et}: ${series.map((s) => `${s.nombre} ${s.valores[i] === null ? "sin dato" : formato(s.valores[i]!)}`).join(", ")}`}
+                  tabIndex={0} role="img" aria-label={`${et}: ${series.map((s) => `${s.nombre} ${s.valores[i] === null ? "sin dato" : formato(s.valores[i]!)}`).join(", ")}`}
                   onMouseEnter={() => setActiva(i)} onMouseLeave={() => setActiva(null)}
                   onFocus={() => setActiva(i)} onBlur={() => setActiva(null)}
                 />
