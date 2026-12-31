@@ -22,7 +22,7 @@ es el procedimiento operativo para el equipo.
 | 5 | Equipo | Envía a cada alumno su mensaje con el código | WhatsApp (el mensaje se copia desde el dashboard) | 30 s por alumno |
 | 6 | Alumno | Crea su cuenta y conecta Instagram | app.primeclubacademy.io → "Crear cuenta de alumno" | 3 min |
 | 7 | Sistema | Primera sincronización de sus datos | Automático (GitHub Actions) | horas, a veces hasta un día |
-| 8 | Equipo | Seguimiento: quién falta en qué paso | Dashboard → Ajustes → Alumnos (tabla "Códigos creados") | — |
+| 8 | Equipo | Seguimiento: quién falta en qué paso | Dashboard → Ajustes → Alumnos (tabla "Alumnos y códigos") | — |
 
 ## Paso 1: formulario de inscripción
 
@@ -124,15 +124,50 @@ o revoque el acceso desde Instagram.
 
 ## Paso 8: seguimiento
 
-La tabla **Códigos creados** en Ajustes → Alumnos muestra en qué paso está cada alumno:
+La tabla **Alumnos y códigos** en Ajustes → Alumnos muestra en qué paso está cada alumno:
 
 | Lo que ves | Qué significa | Qué hacer |
 |---|---|---|
-| Pendiente | El código no se usó | Si pasaron más de 3 días, recuérdale. Si venció, revócalo y crea otro. |
-| Cuenta creada, sin Instagram | Se registró pero no conectó | Recuérdale el paso 6.2. Revisa que haya aceptado la invitación de evaluador. |
-| Instagram conectado, sin sincronizar | Espera la primera sincronización | Nada. Si pasan más de 24 h, revisa la corrida de "Sincronizar Instagram" en GitHub Actions. |
+| Código pendiente | El código no se usó | Si pasaron más de 3 días, recuérdale. |
+| Código vencido | Pasaron 14 días sin usarlo | Crea otro. |
+| Con acceso, sin conectar | Se registró pero no conectó | Recuérdale el paso 6.2. Revisa que haya aceptado la invitación de evaluador. |
+| Conectado, esperando la primera sincronización | Espera la primera sincronización | Nada. Si pasan más de 24 h, revisa la corrida de "Sincronizar Instagram" en GitHub Actions. |
 | Sincronizado hace X | Funciona | — |
 | Error | Instagram rechazó la sincronización (permiso revocado, cuenta cambiada a personal, token vencido) | El texto del error aparece bajo el estado. Normalmente basta con que el alumno desconecte y vuelva a conectar. |
+
+## Cuando un alumno deja Prime Club: quitar el acceso
+
+En la misma tabla **Alumnos y códigos**, busca al alumno (por nombre, correo o @) y aprieta **Quitar acceso**.
+La app pide confirmación antes de hacerlo. También aparecen las cuentas creadas a mano en Supabase ("cuenta
+creada sin código"): se quitan igual.
+
+Al quitarlo, en el momento:
+
+- No puede volver a iniciar sesión. Si lo intenta, ve "Tu acceso al panel está desactivado".
+- Deja de ver su panel y su Espía. Si tenía la sesión abierta, se le vacía en la siguiente carga y se cierra
+  sola en menos de una hora.
+- Se borra su token de Instagram y se corta su sincronización.
+- Su lista de Espía queda en pausa: Prime Club deja de consultar esas cuentas a Instagram.
+- **Sus datos históricos no se borran.** Quedan guardados y sin acceso, por si vuelve.
+
+La fila queda como **Sin acceso desde el …**. Para ver solo a los alumnos actuales, marca "Ocultar los N sin
+acceso".
+
+Si vuelve, aprieta **Devolver acceso** en su fila. Puede entrar de nuevo con su mismo correo y clave, pero tiene
+que **volver a conectar su Instagram** (Mi Instagram → Conectar), porque su token se borró, y volver a agregar
+sus cuentas en Espía.
+
+Además, en Meta: si la app sigue en modo desarrollo, quita su @ de Instagram Testers (App roles → Roles) para
+liberar el cupo.
+
+Si aparece "no pudimos bloquear su inicio de sesión", sus datos ya quedaron cortados. La fila dice "todavía
+puede iniciar sesión": aprieta **Terminar de quitar**. Repetirlo no hace daño. Al devolver el acceso pasa lo
+mismo: si la fila dice "no puede iniciar sesión", aprieta **Terminar de devolver**.
+
+Un código que nunca se usó no se "quita": se **revoca**.
+
+Esta función necesita la migración `0025_quitar_acceso_alumnos.sql`. Mientras no esté aplicada, la tabla
+funciona igual, pero quitar el acceso responde "necesita completar la configuración de la base de datos".
 
 ## Problemas frecuentes
 
@@ -144,6 +179,7 @@ La tabla **Códigos creados** en Ajustes → Alumnos muestra en qué paso está 
 | "Mi cuenta ya existe" | Se registró antes con ese correo | Que entre con "Entrar". Si olvidó la clave, se la reinicia el equipo desde Supabase Auth |
 | "No veo datos" | La primera sincronización todavía no corre | Esperar hasta 24 h (ver paso 7) |
 | "Quiero dejar de compartir mis datos" | — | Mi Instagram → Desconectar. Corta el acceso al token. Los datos ya sincronizados quedan archivados |
+| "No puedo entrar: dice que mi acceso está desactivado" | Se le quitó el acceso desde Alumnos | Si corresponde, Devolver acceso en su fila (ver arriba) y pedirle que reconecte Instagram |
 
 ## Privacidad y seguridad
 

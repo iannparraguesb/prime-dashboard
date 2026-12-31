@@ -191,14 +191,14 @@ test("lote: si la base no responde a tiempo, avisa que revise la tabla (504) y n
   globalThis.fetch = async () => { throw Object.assign(new Error("timeout"), { name: "TimeoutError" }); };
   const r = res();
   await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ notas: ["Ana", "Beto"] }) }, r, admin, ENV),
-    (e) => e.status === 504 && /Códigos creados/.test(e.message));
+    (e) => e.status === 504 && /Alumnos y códigos/.test(e.message));
   assert.equal(r.cuerpo, null);
 });
 
 test("un solo codigo: si la base no responde a tiempo tambien avisa que revise la tabla (504)", async () => {
   globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
   await assert.rejects(rutaInvitaciones({ method: "POST", ...req({ nota: "Ana" }) }, res(), admin, ENV),
-    (e) => e.status === 504 && /Códigos creados/.test(e.message));
+    (e) => e.status === 504 && /Alumnos y códigos/.test(e.message));
 });
 
 test("lote: nota y notas a la vez es ambiguo y se rechaza sin tocar la base", async () => {
@@ -212,4 +212,75 @@ test("revocar uno ya usado avisa en vez de fingir que funciono", async () => {
   simular({ "rpc/revocar_invitacion_alumno": [200, false] });
   await assert.rejects(rutaInvitaciones({ method: "DELETE", ...req({ id: ID }) }, res(), admin, ENV), (e) => e.status === 409);
   await assert.rejects(rutaInvitaciones({ method: "DELETE", ...req({ id: "x&id=neq.x" }) }, res(), admin, ENV), (e) => e.status === 400);
+});
+
+const ALUMNO = "33333333-3333-4333-8333-333333333333";
+const patch = (cuerpo) => ({ method: "PATCH", ...req(cuerpo) });
+
+test("quitar acceso: primero la base con el JWT del admin, despues bloquea la cuenta en Auth", async () => {
+  const llamadas = simular({ "rpc/quitar_acceso_alumno": [200, ALUMNO], [`auth/v1/admin/users/${ALUMNO}`]: [200, { id: ALUMNO }] });
+  const r = res();
+  await rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), r, { ...admin, id: USUARIO }, ENV);
+  assert.equal(r.codigo, 200);
+  assert.deepEqual(llamadas.map((l) => new URL(l.url).pathname), ["/rest/v1/rpc/quitar_acceso_alumno", `/auth/v1/admin/users/${ALUMNO}`]);
+  assert.equal(llamadas[0].op.headers.authorization, "Bearer jwt-admin", "la base revisa el rol con el JWT del admin");
+  assert.deepEqual(llamadas[0].cuerpo, { p_id: ID });
+  assert.equal(llamadas[1].op.method, "PUT");
+  assert.equal(llamadas[1].op.headers.authorization, "Bearer servicio");
+  assert.equal(llamadas[1].cuerpo.ban_duration, "876000h");
+});
+
+test("devolver acceso desbloquea la cuenta", async () => {
+  const llamadas = simular({ "rpc/devolver_acceso_alumno": [200, ALUMNO], [`auth/v1/admin/users/${ALUMNO}`]: [200, { id: ALUMNO }] });
+  await rutaInvitaciones(patch({ id: ID, acceso: "devolver" }), res(), admin, ENV);
+  assert.equal(llamadas[1].cuerpo.ban_duration, "none");
+});
+
+test("quitar acceso: si la base lo rechaza no se toca Auth; sin permiso, codigo sin usar o cuenta del equipo", async () => {
+  for (const [texto, estado] of [["sin_permiso", 403], ["sin_cuenta", 409], ["cuenta_del_equipo", 400], ["cuenta_borrada", 409], ["PGRST202", 503]]) {
+    const llamadas = simular({ "rpc/quitar_acceso_alumno": [400, { message: texto }] });
+    await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV), (e) => e.status === estado, texto);
+    assert.equal(llamadas.length, 1, `${texto}: no llega a Auth`);
+  }
+});
+
+test("quitar acceso: si Auth falla avisa que reintente (la base ya corto los datos); si Auth no responde, igual", async () => {
+  simular({ "rpc/quitar_acceso_alumno": [200, ALUMNO], [`auth/v1/admin/users/${ALUMNO}`]: [500, {}] });
+  await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV),
+    (e) => e.status === 502 && /bloquear su inicio de sesión/.test(e.message) && /Terminar de quitar/.test(e.message));
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("rpc/")) return new Response(JSON.stringify(ALUMNO), { status: 200 });
+    throw new Error("timeout");
+  };
+  await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV), (e) => e.status === 502);
+});
+
+test("cambiar acceso: una cuenta borrada en Supabase ya no entra (quitar listo) y no se puede devolver", async () => {
+  const borrada = { [`auth/v1/admin/users/${ALUMNO}`]: [404, { code: 404, error_code: "user_not_found", msg: "User not found" }] };
+  simular({ "rpc/quitar_acceso_alumno": [200, ALUMNO], ...borrada });
+  const r = res();
+  await rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), r, admin, ENV);
+  assert.equal(r.codigo, 200);
+  simular({ "rpc/devolver_acceso_alumno": [200, ALUMNO], ...borrada });
+  await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "devolver" }), res(), admin, ENV),
+    (e) => e.status === 409 && /código nuevo/.test(e.message));
+  // Un 404 que no dice eso (URL mal configurada) no cuenta como hecho.
+  simular({ "rpc/quitar_acceso_alumno": [200, ALUMNO], [`auth/v1/admin/users/${ALUMNO}`]: [404, {}] });
+  await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV), (e) => e.status === 502);
+});
+
+test("cambiar acceso: accion o id invalidos se rechazan sin tocar la base; solo admin", async () => {
+  const llamadas = simular({});
+  for (const cuerpo of [{ id: ID, acceso: "borrar" }, { id: ID }, { id: "x&id=neq.x", acceso: "quitar" }]) {
+    await assert.rejects(rutaInvitaciones(patch(cuerpo), res(), admin, ENV), (e) => e.status === 400, JSON.stringify(cuerpo));
+  }
+  await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), { rol: "lectura", jwt: "j" }, ENV), (e) => e.status === 403);
+  assert.equal(llamadas.length, 0);
+});
+
+test("cambiar acceso: si la base no responde, avisa que no sabe si se aplico (504) y no toca Auth", async () => {
+  let n = 0;
+  globalThis.fetch = async () => { n++; throw new Error("timeout"); };
+  await assert.rejects(rutaInvitaciones(patch({ id: ID, acceso: "quitar" }), res(), admin, ENV), (e) => e.status === 504);
+  assert.equal(n, 1);
 });

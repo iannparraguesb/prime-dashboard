@@ -36,7 +36,7 @@ const SECCIONES: { id: Seccion; texto: string; icono: NombreIcono; pregunta: str
   { id: "competencia", texto: "Espía", icono: "competencia", pregunta: "Lo que publica tu competencia y qué le funciona." },
   { id: "palabra-clave", texto: "Palabra clave", icono: "etiqueta", pregunta: "Qué pasa cuando pides comentar una palabra." },
   { id: "instagram", texto: "Mi Instagram", icono: "imagen", pregunta: "Tu cuenta conectada y qué datos vemos." },
-  { id: "alumnos", texto: "Alumnos", icono: "perfil", pregunta: "Quién puede crear su cuenta en el panel." },
+  { id: "alumnos", texto: "Alumnos", icono: "perfil", pregunta: "Invita alumnos, revisa su conexión y quita o devuelve su acceso." },
 ];
 
 /** Menu como el de Moka: una lista plana con lo de todos los dias; abajo, las

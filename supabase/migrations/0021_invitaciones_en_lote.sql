@@ -1,3 +1,5 @@
+-- REEMPLAZADA en parte por 0025: pipeline_alumnos (agrega acceso_quitado_en). NO volver a aplicar este archivo sobre una base
+-- que ya tiene 0025: falla con "cannot change return type of existing function".
 -- Invitar a varios alumnos de una vez. Aditiva e idempotente. Requiere 0016 y 0017.
 --
 -- Hasta ahora un admin creaba un codigo por alumno, de a uno. Para una camada
